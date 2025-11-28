@@ -1,0 +1,134 @@
+"""Moderator A2A executor implementation."""
+
+import json
+from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.events import EventQueue
+from a2a.server.tasks import TaskUpdater
+from a2a.types import TaskState
+
+from ..shared.utils import setup_logging, format_debate_history
+from .agent import ModeratorAgent
+
+logger = setup_logging(__name__)
+
+
+class ModeratorExecutor(AgentExecutor):
+    """Executor for moderator agent."""
+
+    def __init__(self, panelist_urls: dict[str, str]):
+        """Initialize moderator executor.
+
+        Args:
+            panelist_urls: Dictionary mapping persona types to their URLs
+        """
+        super().__init__()
+        self.agent = ModeratorAgent(panelist_urls)
+        logger.info("Initialized ModeratorExecutor")
+
+    async def execute(
+        self,
+        context: RequestContext,
+        event_queue: EventQueue,
+    ) -> None:
+        """Execute moderator agent.
+
+        Args:
+            context: Request context
+            event_queue: Event queue for streaming updates
+        """
+        try:
+            # Extract information from context
+            query = context.get_user_input()
+            task_id = context.task_id
+            context_id = context.context_id
+
+            logger.info(f"Starting debate on topic: {query[:100]}...")
+
+            # Create task updater
+            updater = TaskUpdater(event_queue, task_id, context_id)
+
+            # Start work
+            await updater.start_work()
+
+            # Extract topic from query
+            # Expected format could be just the topic, or "Topic: <topic>"
+            topic = query
+            if query.lower().startswith("topic:"):
+                topic = query.split(":", 1)[1].strip()
+
+            # Run debate
+            result = await self.agent.run_debate(topic, context_id)
+
+            # Extract results
+            debate_history = result.get("debate_history", [])
+            final_summary = result.get("final_summary", "요약을 생성할 수 없습니다.")
+
+            # Create debate history artifact
+            history_text = format_debate_history(debate_history)
+
+            await updater.add_artifact(
+                parts=[
+                    {
+                        "kind": "text",
+                        "text": history_text,
+                    }
+                ],
+                name="debate_history"
+            )
+
+            # Create summary artifact
+            await updater.add_artifact(
+                parts=[
+                    {
+                        "kind": "text",
+                        "text": final_summary,
+                    }
+                ],
+                name="debate_summary"
+            )
+
+            # Create detailed JSON artifact
+            await updater.add_artifact(
+                parts=[
+                    {
+                        "kind": "text",
+                        "text": json.dumps(
+                            {
+                                "topic": topic,
+                                "total_rounds": len(debate_history),
+                                "debate_history": debate_history,
+                                "final_summary": final_summary,
+                            },
+                            ensure_ascii=False,
+                            indent=2
+                        ),
+                    }
+                ],
+                name="debate_data"
+            )
+
+            # Mark as complete
+            await updater.complete()
+
+            logger.info("Debate completed successfully")
+
+        except Exception as e:
+            logger.error(f"Error in moderator executor: {e}", exc_info=True)
+            await updater.failed()
+
+    async def cancel(
+        self,
+        context: RequestContext,
+        event_queue: EventQueue,
+    ) -> None:
+        """Cancel execution.
+
+        Args:
+            context: Request context
+            event_queue: Event queue
+        """
+        logger.info("Cancel requested for moderator")
+        task_id = context.task_id
+        context_id = context.context_id
+        updater = TaskUpdater(event_queue, task_id, context_id)
+        await updater.cancel()

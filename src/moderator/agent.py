@@ -1,0 +1,373 @@
+"""Moderator LangGraph agent implementation."""
+
+import os
+import json
+from typing import Any, Literal
+import httpx
+from langchain_anthropic import ChatAnthropic
+from langgraph.graph import StateGraph, END
+from langgraph.checkpoint.memory import MemorySaver
+from a2a.client import A2AClient
+from a2a.types import SendMessageRequest
+
+from ..shared.models import DebateState, PanelistResponse, DebateRound
+from ..shared.utils import setup_logging
+
+logger = setup_logging(__name__)
+
+
+class ModeratorAgent:
+    """Moderator agent for orchestrating debates."""
+
+    def __init__(self, panelist_urls: dict[str, str]):
+        """Initialize moderator agent.
+
+        Args:
+            panelist_urls: Dictionary mapping persona types to their URLs
+        """
+        self.panelist_urls = panelist_urls
+
+        # Initialize LLM
+        api_key = os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise ValueError("ANTHROPIC_API_KEY environment variable not set")
+
+        self.llm = ChatAnthropic(
+            model="claude-sonnet-4-5-20250929",
+            anthropic_api_key=api_key,
+            temperature=0.5,
+        )
+
+        # Create memory saver
+        self.memory = MemorySaver()
+
+        # Initialize A2A clients for panelists
+        self.panelist_clients: dict[str, A2AClient] = {}
+        for persona, url in panelist_urls.items():
+            self.panelist_clients[persona] = A2AClient(
+                httpx_client=httpx.AsyncClient(timeout=60.0),  # 60 second timeout for LLM processing
+                url=url
+            )
+
+        # Build graph
+        self.graph = self._build_graph()
+
+        logger.info("Initialized Moderator agent")
+
+    def _build_graph(self) -> StateGraph:
+        """Build the LangGraph for moderator.
+
+        Returns:
+            Compiled StateGraph
+        """
+        workflow = StateGraph(dict)
+
+        # Add nodes - use functools.partial for async functions with parameters
+        from functools import partial
+
+        workflow.add_node("initialize_debate", self._initialize_debate)
+        workflow.add_node("collect_optimist", partial(self._collect_panel_response, persona="optimist"))
+        workflow.add_node("collect_pessimist", partial(self._collect_panel_response, persona="pessimist"))
+        workflow.add_node("collect_pragmatist", partial(self._collect_panel_response, persona="pragmatist"))
+        workflow.add_node("collect_idealist", partial(self._collect_panel_response, persona="idealist"))
+        workflow.add_node("analyze_responses", self._analyze_responses)
+        workflow.add_node("decide_next", self._decide_next)
+        workflow.add_node("finalize_debate", self._finalize_debate)
+
+        # Set entry point
+        workflow.set_entry_point("initialize_debate")
+
+        # Add edges
+        workflow.add_edge("initialize_debate", "collect_optimist")
+        workflow.add_edge("collect_optimist", "collect_pessimist")
+        workflow.add_edge("collect_pessimist", "collect_pragmatist")
+        workflow.add_edge("collect_pragmatist", "collect_idealist")
+        workflow.add_edge("collect_idealist", "analyze_responses")
+        workflow.add_edge("analyze_responses", "decide_next")
+
+        # Conditional edge from decide_next
+        workflow.add_conditional_edges(
+            "decide_next",
+            self._should_continue,
+            {
+                "continue": "collect_optimist",
+                "end": "finalize_debate"
+            }
+        )
+
+        workflow.add_edge("finalize_debate", END)
+
+        return workflow.compile(checkpointer=self.memory)
+
+    def _initialize_debate(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Initialize debate state.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state
+        """
+        logger.info(f"Initializing debate: {state.get('topic', '')}")
+
+        return {
+            **state,
+            "round_number": 1,
+            "max_rounds": 5,
+            "panel_responses": [],
+            "debate_history": [],
+            "should_continue": True,
+            "final_summary": None,
+        }
+
+    async def _collect_panel_response(
+        self,
+        state: dict[str, Any],
+        persona: str
+    ) -> dict[str, Any]:
+        """Collect response from a panelist.
+
+        Args:
+            state: Current state
+            persona: Persona type
+
+        Returns:
+            Updated state
+        """
+        logger.info(f"Collecting response from {persona}")
+
+        topic = state["topic"]
+        round_number = state["round_number"]
+
+        # Prepare previous context for rounds > 1
+        previous_context = None
+        if round_number > 1 and state.get("debate_history"):
+            last_round = state["debate_history"][-1]
+            prev_responses = last_round.get("panelist_responses", [])
+            if prev_responses:
+                context_parts = []
+                for resp in prev_responses:
+                    context_parts.append(
+                        f"{resp.get('persona', 'Unknown')}: {resp.get('opinion', '')[:100]}..."
+                    )
+                previous_context = "\n".join(context_parts)
+
+        # Build query message
+        query = f"Topic: {topic}\nRound: {round_number}"
+        if previous_context:
+            query += f"\nContext: {previous_context}"
+
+        try:
+            # Send message to panelist
+            client = self.panelist_clients[persona]
+            request = SendMessageRequest(
+                id=f"msg_{persona}_{round_number}",
+                jsonrpc="2.0",
+                method="message/send",
+                params={
+                    "message": {
+                        "kind": "message",
+                        "messageId": f"msg_{persona}_{round_number}",
+                        "parts": [{"kind": "text", "text": query}],
+                        "role": "user"
+                    }
+                }
+            )
+
+            response = await client.send_message(request)
+
+            # Extract response from artifacts
+            result = response.root.result
+            artifacts = result.artifacts or []
+
+            if artifacts:
+                artifact = artifacts[0]
+                text_parts = [p for p in artifact.parts if p.root.kind == "text"]
+                if text_parts:
+                    response_data = json.loads(text_parts[0].root.text)
+
+                    # Add to panel responses
+                    panel_responses = state.get("panel_responses", [])
+                    panel_responses.append(response_data)
+
+                    return {
+                        **state,
+                        "panel_responses": panel_responses
+                    }
+
+        except Exception as e:
+            logger.error(f"Error collecting response from {persona}: {e}", exc_info=True)
+
+        return state
+
+    def _analyze_responses(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Analyze collected responses.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state
+        """
+        logger.info("Analyzing responses")
+
+        topic = state["topic"]
+        round_number = state["round_number"]
+        panel_responses = state.get("panel_responses", [])
+
+        # Create a round record
+        round_data = {
+            "round_number": round_number,
+            "topic": topic,
+            "panelist_responses": panel_responses,
+            "summary": None
+        }
+
+        # Add to debate history
+        debate_history = state.get("debate_history", [])
+        debate_history.append(round_data)
+
+        # Clear panel responses for next round
+        return {
+            **state,
+            "debate_history": debate_history,
+            "panel_responses": []
+        }
+
+    def _decide_next(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Decide whether to continue or end the debate.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state
+        """
+        logger.info("Deciding whether to continue debate")
+
+        round_number = state["round_number"]
+        max_rounds = state["max_rounds"]
+        debate_history = state.get("debate_history", [])
+
+        # Check if we've reached max rounds
+        if round_number >= max_rounds:
+            logger.info(f"Reached max rounds ({max_rounds})")
+            return {
+                **state,
+                "should_continue": False
+            }
+
+        # Use LLM to decide if we should continue
+        if round_number >= 2:
+            # Get last two rounds for comparison
+            recent_rounds = debate_history[-2:]
+
+            prompt = f"""당신은 토론 사회자입니다. 다음 토론 내용을 검토하고, 토론을 계속해야 하는지 판단하세요.
+
+토론 주제: {state['topic']}
+현재 라운드: {round_number}
+
+최근 라운드 응답:
+{json.dumps([r.get('panelist_responses', []) for r in recent_rounds], ensure_ascii=False, indent=2)}
+
+다음 기준으로 판단하세요:
+1. 새로운 관점이나 논점이 제기되고 있는가?
+2. 패널들의 의견이 여전히 다양한가?
+3. 논의가 심화되고 있는가?
+
+"CONTINUE" 또는 "END" 중 하나만 답하세요."""
+
+            response = self.llm.invoke(prompt)
+            decision = response.content.strip().upper()
+
+            should_continue = "CONTINUE" in decision
+
+            logger.info(f"LLM decision: {decision} -> {'continue' if should_continue else 'end'}")
+
+            return {
+                **state,
+                "should_continue": should_continue,
+                "round_number": round_number + 1 if should_continue else round_number
+            }
+
+        # First round always continues
+        return {
+            **state,
+            "should_continue": True,
+            "round_number": round_number + 1
+        }
+
+    def _should_continue(self, state: dict[str, Any]) -> Literal["continue", "end"]:
+        """Determine the next edge based on should_continue.
+
+        Args:
+            state: Current state
+
+        Returns:
+            "continue" or "end"
+        """
+        return "continue" if state.get("should_continue", False) else "end"
+
+    def _finalize_debate(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Finalize the debate and create summary.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state with final summary
+        """
+        logger.info("Finalizing debate")
+
+        topic = state["topic"]
+        debate_history = state.get("debate_history", [])
+
+        # Create comprehensive summary
+        prompt = f"""당신은 토론 사회자입니다. 다음 토론을 요약해주세요.
+
+토론 주제: {topic}
+총 라운드 수: {len(debate_history)}
+
+토론 내용:
+{json.dumps(debate_history, ensure_ascii=False, indent=2)}
+
+다음 형식으로 요약해주세요:
+1. 주요 쟁점 요약
+2. 각 패널의 핵심 입장
+3. 토론에서 나온 주요 합의점과 차이점
+4. 결론 및 시사점
+
+명확하고 구조화된 한국어로 작성하세요."""
+
+        response = self.llm.invoke(prompt)
+        summary = response.content
+
+        return {
+            **state,
+            "final_summary": summary
+        }
+
+    async def run_debate(self, topic: str, context_id: str) -> dict[str, Any]:
+        """Run a complete debate.
+
+        Args:
+            topic: Debate topic
+            context_id: Context ID for memory
+
+        Returns:
+            Final debate state
+        """
+        logger.info(f"Starting debate on: {topic}")
+
+        # Prepare input
+        inputs = {
+            "topic": topic
+        }
+
+        # Run graph
+        config = {"configurable": {"thread_id": context_id}}
+        result = await self.graph.ainvoke(inputs, config)
+
+        logger.info("Debate completed")
+
+        return result
