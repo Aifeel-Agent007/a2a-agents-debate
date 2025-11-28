@@ -66,10 +66,10 @@ class ModeratorAgent:
         from functools import partial
 
         workflow.add_node("initialize_debate", self._initialize_debate)
-        workflow.add_node("collect_optimist", partial(self._collect_panel_response, persona="optimist"))
-        workflow.add_node("collect_pessimist", partial(self._collect_panel_response, persona="pessimist"))
-        workflow.add_node("collect_pragmatist", partial(self._collect_panel_response, persona="pragmatist"))
-        workflow.add_node("collect_idealist", partial(self._collect_panel_response, persona="idealist"))
+        workflow.add_node("collect_right_politician", partial(self._collect_panel_response, persona="right_politician"))
+        workflow.add_node("collect_right_scholar", partial(self._collect_panel_response, persona="right_scholar"))
+        workflow.add_node("collect_left_politician", partial(self._collect_panel_response, persona="left_politician"))
+        workflow.add_node("collect_left_scholar", partial(self._collect_panel_response, persona="left_scholar"))
         workflow.add_node("analyze_responses", self._analyze_responses)
         workflow.add_node("decide_next", self._decide_next)
         workflow.add_node("finalize_debate", self._finalize_debate)
@@ -78,11 +78,11 @@ class ModeratorAgent:
         workflow.set_entry_point("initialize_debate")
 
         # Add edges
-        workflow.add_edge("initialize_debate", "collect_optimist")
-        workflow.add_edge("collect_optimist", "collect_pessimist")
-        workflow.add_edge("collect_pessimist", "collect_pragmatist")
-        workflow.add_edge("collect_pragmatist", "collect_idealist")
-        workflow.add_edge("collect_idealist", "analyze_responses")
+        workflow.add_edge("initialize_debate", "collect_right_politician")
+        workflow.add_edge("collect_right_politician", "collect_right_scholar")
+        workflow.add_edge("collect_right_scholar", "collect_left_politician")
+        workflow.add_edge("collect_left_politician", "collect_left_scholar")
+        workflow.add_edge("collect_left_scholar", "analyze_responses")
         workflow.add_edge("analyze_responses", "decide_next")
 
         # Conditional edge from decide_next
@@ -90,7 +90,7 @@ class ModeratorAgent:
             "decide_next",
             self._should_continue,
             {
-                "continue": "collect_optimist",
+                "continue": "collect_right_politician",
                 "end": "finalize_debate"
             }
         )

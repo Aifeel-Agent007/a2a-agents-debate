@@ -131,10 +131,10 @@ async def main() -> None:
 
                                     # Emoji for each persona
                                     persona_emoji = {
-                                        "낙관주의자": "🌟",
-                                        "비관주의자": "⚠️",
-                                        "실용주의자": "⚙️",
-                                        "이상주의자": "💭"
+                                        "우파 정치인": "🔴",
+                                        "우파 학자": "📘",
+                                        "좌파 정치인": "🔵",
+                                        "좌파 학자": "📗"
                                     }
                                     emoji = persona_emoji.get(persona, "💬")
 

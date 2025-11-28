@@ -38,37 +38,37 @@ logger = setup_logging(__name__)
     help='Host where panelist servers are running'
 )
 @click.option(
-    '--optimist-port',
+    '--right-politician-port',
     type=int,
     default=10001,
-    help='Port for optimist panelist'
+    help='Port for right politician panelist'
 )
 @click.option(
-    '--pessimist-port',
+    '--right-scholar-port',
     type=int,
     default=10002,
-    help='Port for pessimist panelist'
+    help='Port for right scholar panelist'
 )
 @click.option(
-    '--pragmatist-port',
+    '--left-politician-port',
     type=int,
     default=10003,
-    help='Port for pragmatist panelist'
+    help='Port for left politician panelist'
 )
 @click.option(
-    '--idealist-port',
+    '--left-scholar-port',
     type=int,
     default=10004,
-    help='Port for idealist panelist'
+    help='Port for left scholar panelist'
 )
 def main(
     port: int,
     host: str,
     panelist_host: str,
-    optimist_port: int,
-    pessimist_port: int,
-    pragmatist_port: int,
-    idealist_port: int,
+    right_politician_port: int,
+    right_scholar_port: int,
+    left_politician_port: int,
+    left_scholar_port: int,
 ) -> None:
     """Start the moderator agent server.
 
@@ -76,10 +76,10 @@ def main(
         port: Moderator server port
         host: Moderator server host
         panelist_host: Host where panelists are running
-        optimist_port: Optimist panelist port
-        pessimist_port: Pessimist panelist port
-        pragmatist_port: Pragmatist panelist port
-        idealist_port: Idealist panelist port
+        right_politician_port: Right politician panelist port
+        right_scholar_port: Right scholar panelist port
+        left_politician_port: Left politician panelist port
+        left_scholar_port: Left scholar panelist port
     """
     # Check for API key
     if not os.getenv("ANTHROPIC_API_KEY"):
@@ -92,10 +92,10 @@ def main(
 
     # Build panelist URLs
     panelist_urls = {
-        "optimist": f"http://{panelist_host}:{optimist_port}",
-        "pessimist": f"http://{panelist_host}:{pessimist_port}",
-        "pragmatist": f"http://{panelist_host}:{pragmatist_port}",
-        "idealist": f"http://{panelist_host}:{idealist_port}",
+        "right_politician": f"http://{panelist_host}:{right_politician_port}",
+        "right_scholar": f"http://{panelist_host}:{right_scholar_port}",
+        "left_politician": f"http://{panelist_host}:{left_politician_port}",
+        "left_scholar": f"http://{panelist_host}:{left_scholar_port}",
     }
 
     logger.info("Panelist URLs:")
@@ -115,14 +115,14 @@ def main(
     skill = AgentSkill(
         id="debate_orchestration",
         name="Debate Orchestration",
-        description="토론을 주관하고 4명의 패널리스트(낙관주의자, 비관주의자, 실용주의자, 이상주의자)의 의견을 수집하여 구조화된 토론을 진행합니다.",
+        description="토론을 주관하고 4명의 패널리스트(우파 정치인, 우파 학자, 좌파 정치인, 좌파 학자)의 의견을 수집하여 구조화된 토론을 진행합니다.",
         tags=["debate", "orchestration", "moderation"]
     )
 
     # Create agent card
     agent_card = AgentCard(
         name="토론 사회자",
-        description="AI 에이전트들 간의 토론을 주관하는 사회자입니다. 4명의 패널리스트(낙관주의자, 비관주의자, 실용주의자, 이상주의자)와 함께 다양한 관점에서 주제를 논의합니다.",
+        description="AI 에이전트들 간의 토론을 주관하는 사회자입니다. 4명의 패널리스트(우파 정치인, 우파 학자, 좌파 정치인, 좌파 학자)와 함께 다양한 관점에서 주제를 논의합니다.",
         url=f"http://{host}:{port}",
         version="1.0.0",
         defaultInputModes=["text"],
