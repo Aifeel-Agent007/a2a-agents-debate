@@ -322,25 +322,33 @@ class ModeratorAgent:
         topic = state["topic"]
         debate_history = state.get("debate_history", [])
 
-        # Create comprehensive summary
-        prompt = f"""당신은 토론 사회자입니다. 다음 토론을 요약해주세요.
+        # ===== 요약 생성 비활성화 =====
+        # 요약 생성을 건너뛰고 기본 메시지만 반환합니다.
+        # 요약을 다시 활성화하려면 아래 주석을 해제하고 이 섹션을 주석 처리하세요.
 
-토론 주제: {topic}
-총 라운드 수: {len(debate_history)}
+        summary = "토론이 완료되었습니다. (요약 생성 비활성화됨)"
 
-토론 내용:
-{json.dumps(debate_history, ensure_ascii=False, indent=2)}
+        # ===== 원래 요약 생성 코드 (비활성화됨) =====
+        # # Create comprehensive summary
+        # prompt = f"""당신은 토론 사회자입니다. 다음 토론을 요약해주세요.
 
-다음 형식으로 요약해주세요:
-1. 주요 쟁점 요약
-2. 각 패널의 핵심 입장
-3. 토론에서 나온 주요 합의점과 차이점
-4. 결론 및 시사점
+# 토론 주제: {topic}
+# 총 라운드 수: {len(debate_history)}
 
-명확하고 구조화된 한국어로 작성하세요."""
+# 토론 내용:
+# {json.dumps(debate_history, ensure_ascii=False, indent=2)}
 
-        response = self.llm.invoke(prompt)
-        summary = response.content
+# 다음 형식으로 요약해주세요:
+# 1. 주요 쟁점 요약
+# 2. 각 패널의 핵심 입장
+# 3. 토론에서 나온 주요 합의점과 차이점
+# 4. 결론 및 시사점
+
+# 명확하고 구조화된 한국어로 작성하세요."""
+
+        # response = self.llm.invoke(prompt)
+        # summary = response.content
+        # ===== 원래 코드 끝 =====
 
         return {
             **state,
