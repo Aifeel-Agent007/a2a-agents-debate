@@ -66,10 +66,12 @@ class ModeratorAgent:
         from functools import partial
 
         workflow.add_node("initialize_debate", self._initialize_debate)
+        workflow.add_node("decide_next_speaker", self._decide_next_speaker)
         workflow.add_node("collect_right_politician", partial(self._collect_panel_response, persona="right_politician"))
         workflow.add_node("collect_right_scholar", partial(self._collect_panel_response, persona="right_scholar"))
         workflow.add_node("collect_left_politician", partial(self._collect_panel_response, persona="left_politician"))
         workflow.add_node("collect_left_scholar", partial(self._collect_panel_response, persona="left_scholar"))
+        workflow.add_node("check_round_complete", self._check_round_complete)
         workflow.add_node("analyze_responses", self._analyze_responses)
         workflow.add_node("decide_next", self._decide_next)
         workflow.add_node("finalize_debate", self._finalize_debate)
@@ -77,12 +79,37 @@ class ModeratorAgent:
         # Set entry point
         workflow.set_entry_point("initialize_debate")
 
-        # Add edges
-        workflow.add_edge("initialize_debate", "collect_right_politician")
-        workflow.add_edge("collect_right_politician", "collect_right_scholar")
-        workflow.add_edge("collect_right_scholar", "collect_left_politician")
-        workflow.add_edge("collect_left_politician", "collect_left_scholar")
-        workflow.add_edge("collect_left_scholar", "analyze_responses")
+        # New flow: initialize → decide speaker → collect → check complete
+        workflow.add_edge("initialize_debate", "decide_next_speaker")
+
+        # Conditional routing to selected speaker
+        workflow.add_conditional_edges(
+            "decide_next_speaker",
+            self._route_to_speaker,
+            {
+                "right_politician": "collect_right_politician",
+                "right_scholar": "collect_right_scholar",
+                "left_politician": "collect_left_politician",
+                "left_scholar": "collect_left_scholar"
+            }
+        )
+
+        # After collection, check if round is complete
+        workflow.add_edge("collect_right_politician", "check_round_complete")
+        workflow.add_edge("collect_right_scholar", "check_round_complete")
+        workflow.add_edge("collect_left_politician", "check_round_complete")
+        workflow.add_edge("collect_left_scholar", "check_round_complete")
+
+        # From check_round_complete, either continue round or analyze
+        workflow.add_conditional_edges(
+            "check_round_complete",
+            self._should_continue_round,
+            {
+                "continue_round": "decide_next_speaker",
+                "analyze": "analyze_responses"
+            }
+        )
+
         workflow.add_edge("analyze_responses", "decide_next")
 
         # Conditional edge from decide_next
@@ -90,7 +117,7 @@ class ModeratorAgent:
             "decide_next",
             self._should_continue,
             {
-                "continue": "collect_right_politician",
+                "continue": "decide_next_speaker",
                 "end": "finalize_debate"
             }
         )
@@ -118,7 +145,88 @@ class ModeratorAgent:
             "debate_history": [],
             "should_continue": True,
             "final_summary": None,
+            "speakers_this_round": [],  # NEW: Track who spoke this round
+            "next_speaker": None,  # NEW: Next speaker to be selected
         }
+
+    def _decide_next_speaker(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Decide which panelist should speak next using LLM.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state with next_speaker selected
+        """
+        topic = state["topic"]
+        round_number = state["round_number"]
+        speakers_this_round = state.get("speakers_this_round", [])
+
+        # Available speakers who haven't spoken this round
+        all_speakers = ["right_politician", "right_scholar", "left_politician", "left_scholar"]
+        available_speakers = [s for s in all_speakers if s not in speakers_this_round]
+
+        # Get recent statements for context
+        panel_responses = state.get("panel_responses", [])
+        recent_statements = ""
+        if panel_responses:
+            last_three = panel_responses[-3:]
+            recent_statements = "\n".join([
+                f"{r.get('persona', 'Unknown')}: {r.get('opinion', '')[:150]}..."
+                for r in last_three
+            ])
+
+        # Build prompt for LLM to decide next speaker
+        prompt = f"""당신은 토론 사회자입니다. 다음 발언자를 결정해야 합니다.
+
+토론 주제: {topic}
+현재 라운드: {round_number}
+
+이번 라운드 발언 현황:
+- 발언 완료: {', '.join(speakers_this_round) if speakers_this_round else '없음'}
+- 발언 대기: {', '.join(available_speakers)}
+
+최근 발언 내용:
+{recent_statements if recent_statements else '아직 발언 없음'}
+
+다음 발언자를 결정할 때 고려사항:
+1. 토론의 흐름: 방금 나온 주장에 대해 누가 반박하거나 지지하면 토론이 활발해질까?
+2. 공평성: 모든 패널이 고르게 발언 기회를 가져야 함
+3. 진영 균형: 우파-좌파가 번갈아 발언하면 토론이 더 역동적
+4. 역할 다양성: 정치인-학자가 번갈아 발언하면 실용성과 이론이 조화
+
+다음 중 한 명만 선택하세요:
+{chr(10).join(f'- {s}' for s in available_speakers)}
+
+답변 형식: 선택한 패널리스트 ID만 출력 (예: right_politician)
+"""
+
+        response = self.llm.invoke(prompt)
+        next_speaker = response.content.strip().lower()
+
+        # Validate selection
+        if next_speaker not in available_speakers:
+            # Fallback to first available
+            next_speaker = available_speakers[0]
+            logger.warning(f"LLM selected invalid speaker, using fallback: {next_speaker}")
+
+        logger.info(f"Next speaker selected: {next_speaker}")
+
+        return {
+            **state,
+            "next_speaker": next_speaker
+        }
+
+    def _route_to_speaker(self, state: dict[str, Any]) -> str:
+        """Route to the selected speaker node.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Node name to route to
+        """
+        return state.get("next_speaker", "right_politician")
 
     async def _collect_panel_response(
         self,
@@ -190,15 +298,53 @@ class ModeratorAgent:
                     panel_responses = state.get("panel_responses", [])
                     panel_responses.append(response_data)
 
+                    # Track that this speaker has spoken
+                    speakers_this_round = state.get("speakers_this_round", [])
+                    speakers_this_round.append(persona)
+
                     return {
                         **state,
-                        "panel_responses": panel_responses
+                        "panel_responses": panel_responses,
+                        "speakers_this_round": speakers_this_round
                     }
 
         except Exception as e:
             logger.error(f"Error collecting response from {persona}: {e}", exc_info=True)
 
         return state
+
+    def _check_round_complete(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Check if all panelists have spoken this round.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state (unchanged)
+        """
+        speakers_this_round = state.get("speakers_this_round", [])
+        logger.info(f"Round status: {len(speakers_this_round)}/4 speakers have spoken")
+
+        return state
+
+    def _should_continue_round(self, state: dict[str, Any]) -> Literal["continue_round", "analyze"]:
+        """Determine if the round should continue or move to analysis.
+
+        Args:
+            state: Current state
+
+        Returns:
+            "continue_round" if more speakers needed, "analyze" if round complete
+        """
+        speakers_this_round = state.get("speakers_this_round", [])
+
+        # Check if all 4 panelists have spoken
+        if len(speakers_this_round) >= 4:
+            logger.info("Round complete, moving to analysis")
+            return "analyze"
+        else:
+            logger.info(f"Round continues ({len(speakers_this_round)}/4 speakers)")
+            return "continue_round"
 
     def _analyze_responses(self, state: dict[str, Any]) -> dict[str, Any]:
         """Analyze collected responses.
@@ -227,11 +373,12 @@ class ModeratorAgent:
         debate_history = state.get("debate_history", [])
         debate_history.append(round_data)
 
-        # Clear panel responses for next round
+        # Clear panel responses and speakers for next round
         return {
             **state,
             "debate_history": debate_history,
-            "panel_responses": []
+            "panel_responses": [],
+            "speakers_this_round": []  # Reset for next round
         }
 
     def _decide_next(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -372,8 +519,12 @@ class ModeratorAgent:
             "topic": topic
         }
 
-        # Run graph
-        config = {"configurable": {"thread_id": context_id}}
+        # Run graph with increased recursion limit
+        # Each round has 4 speakers + overhead, so 5 rounds needs ~30+ steps
+        config = {
+            "configurable": {"thread_id": context_id},
+            "recursion_limit": 100  # Increased from default 25
+        }
         result = await self.graph.ainvoke(inputs, config)
 
         logger.info("Debate completed")
