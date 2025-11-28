@@ -49,6 +49,9 @@ class ModeratorAgent:
                 url=url
             )
 
+        # Task updater for real-time artifacts (not serialized in state)
+        self.task_updater = None
+
         # Build graph
         self.graph = self._build_graph()
 
@@ -302,6 +305,10 @@ class ModeratorAgent:
                     speakers_this_round = state.get("speakers_this_round", [])
                     speakers_this_round.append(persona)
 
+                    # Real-time output: emit artifact if updater is available
+                    if self.task_updater:
+                        await self._emit_panelist_response(self.task_updater, response_data, round_number)
+
                     return {
                         **state,
                         "panel_responses": panel_responses,
@@ -312,6 +319,50 @@ class ModeratorAgent:
             logger.error(f"Error collecting response from {persona}: {e}", exc_info=True)
 
         return state
+
+    async def _emit_panelist_response(
+        self,
+        task_updater,
+        response_data: dict[str, Any],
+        round_number: int
+    ) -> None:
+        """Emit a panelist response as an artifact in real-time.
+
+        Args:
+            task_updater: TaskUpdater for emitting artifacts
+            response_data: The panelist response data
+            round_number: Current round number
+        """
+        try:
+            persona = response_data.get("persona", "Unknown")
+            stance = response_data.get("stance", "")
+            opinion = response_data.get("opinion", "")
+
+            # Format the response
+            formatted_response = f"🔵 Round {round_number}\n\n{persona} ({stance}):\n{opinion}\n"
+
+            # Log to console for real-time monitoring
+            logger.info(f"\n{'─'*80}")
+            logger.info(f"🔵 Round {round_number} - {persona} ({stance})")
+            logger.info(f"{'─'*80}")
+            logger.info(f"{opinion}")
+            logger.info(f"{'─'*80}\n")
+
+            # Emit as artifact
+            await task_updater.add_artifact(
+                parts=[
+                    {
+                        "kind": "text",
+                        "text": formatted_response,
+                    }
+                ],
+                name=f"panelist_response_r{round_number}_{persona.replace(' ', '_')}"
+            )
+
+            logger.info(f"Emitted real-time response for {persona}")
+
+        except Exception as e:
+            logger.error(f"Error emitting panelist response: {e}", exc_info=True)
 
     def _check_round_complete(self, state: dict[str, Any]) -> dict[str, Any]:
         """Check if all panelists have spoken this round.
@@ -502,17 +553,21 @@ class ModeratorAgent:
             "final_summary": summary
         }
 
-    async def run_debate(self, topic: str, context_id: str) -> dict[str, Any]:
+    async def run_debate(self, topic: str, context_id: str, task_updater=None) -> dict[str, Any]:
         """Run a complete debate.
 
         Args:
             topic: Debate topic
             context_id: Context ID for memory
+            task_updater: Optional TaskUpdater for real-time artifact emission
 
         Returns:
             Final debate state
         """
         logger.info(f"Starting debate on: {topic}")
+
+        # Store task updater as instance variable (not in state to avoid serialization issues)
+        self.task_updater = task_updater
 
         # Prepare input
         inputs = {
@@ -528,5 +583,8 @@ class ModeratorAgent:
         result = await self.graph.ainvoke(inputs, config)
 
         logger.info("Debate completed")
+
+        # Clear task updater
+        self.task_updater = None
 
         return result

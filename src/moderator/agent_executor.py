@@ -56,8 +56,8 @@ class ModeratorExecutor(AgentExecutor):
             if query.lower().startswith("topic:"):
                 topic = query.split(":", 1)[1].strip()
 
-            # Run debate
-            result = await self.agent.run_debate(topic, context_id)
+            # Run debate with task updater for real-time output
+            result = await self.agent.run_debate(topic, context_id, task_updater=updater)
 
             # Extract results
             debate_history = result.get("debate_history", [])
