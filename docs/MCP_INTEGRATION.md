@@ -1,8 +1,12 @@
 # MCP Integration Guide
 
+> **⚠️ IMPORTANT UPDATE**: This document describes the original FastMCP-based implementation.
+> The system now uses **direct Tavily API integration** instead, which is more stable and faster.
+> See [MCP_INTEGRATION_FIXED.md](./MCP_INTEGRATION_FIXED.md) for the current implementation.
+
 ## Overview
 
-The debate system now integrates with the Internet Search MCP server, allowing all agents (panelists and moderator) to access real-time web information during debates.
+The debate system integrates with Tavily API for internet search, allowing all agents (panelists and moderator) to access real-time web information during debates.
 
 ## Architecture
 

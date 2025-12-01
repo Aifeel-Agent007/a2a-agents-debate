@@ -22,9 +22,9 @@ async def test_mcp_tools():
     print("=" * 60)
 
     try:
-        from src.shared.mcp_tools import get_mcp_client
+        from src.shared.mcp_tools import MCPSearchClient
 
-        async with get_mcp_client() as client:
+        async with MCPSearchClient() as client:
             print("\n✓ MCP client initialized successfully")
 
             # Test search_web
@@ -67,10 +67,9 @@ async def test_panelist_integration():
 
     try:
         from src.panelist.agent import PanelistAgent
-        from src.panelist.personas import PersonaType
 
         # Create a panelist
-        panelist = PanelistAgent(PersonaType.RIGHT_SCHOLAR)
+        panelist = PanelistAgent("right_scholar")
         print(f"\n✓ Created panelist: {panelist.persona_config['name']}")
 
         # Check tools

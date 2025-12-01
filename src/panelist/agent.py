@@ -104,69 +104,87 @@ class PanelistAgent:
 
 위 토론 주제에 대해 당신의 관점에서 의견을 제시해주세요.
 
-당신은 필요한 경우 다음 도구들을 사용할 수 있습니다:
+필요하다면 다음 도구 중 하나를 사용할 수 있습니다 (한 번에 하나만):
 - search_web_tool: 웹에서 정보 검색
 - get_quick_answer_tool: 빠른 답변 얻기
 - get_context_tool: 종합적인 배경 정보
 - verify_fact_tool: 팩트 검증
 
-도구 사용은 선택사항입니다. 필요하지 않다면 바로 답변하세요.
+중요: 도구는 정말 필요한 경우에만 사용하고, 반드시 한 번에 하나의 도구만 호출하세요.
 
 최종 응답은 반드시 다음 형식으로 작성해주세요:
 1. 의견 (Opinion): 당신의 주장을 명확하게 2-3문장으로 작성
 2. 근거 (Reasoning): 당신의 의견을 뒷받침하는 논리적 근거를 3-5문장으로 작성"""
 
-        # ReAct loop: Allow LLM to use tools and then generate final response
+        # Generate response directly (MCP tools disabled)
         messages = [{"role": "user", "content": system_prompt}]
-        llm_with_tools = self.llm.bind_tools(self.tools)
 
-        max_iterations = 5
-        for iteration in range(max_iterations):
-            response = await llm_with_tools.ainvoke(messages)
+        # If tools are enabled, use ReAct loop
+        if self.tools:
+            llm_with_tools = self.llm.bind_tools(self.tools)
+            max_iterations = 5
+            for iteration in range(max_iterations):
+                response = await llm_with_tools.ainvoke(messages)
 
-            # Check if LLM wants to use tools
-            if hasattr(response, 'tool_calls') and response.tool_calls:
-                # Log tool usage
-                for tool_call in response.tool_calls:
-                    logger.info(f"🔍 {self.persona_config['name']} using tool: {tool_call['name']}")
-                    logger.info(f"   Arguments: {tool_call['args']}")
+                # Check if LLM wants to use tools
+                if hasattr(response, 'tool_calls') and response.tool_calls:
+                    # Log tool usage with clear visual separator
+                    print("\n" + "="*80)
+                    print(f"🔧 MCP TOOL USAGE - {self.persona_config['name']}")
+                    print("="*80)
 
-                # Add assistant message with tool calls
-                messages.append(response)
+                    for tool_call in response.tool_calls:
+                        print(f"🔍 Tool: {tool_call['name']}")
+                        print(f"📝 Arguments: {tool_call['args']}")
+                        logger.info(f"🔍 {self.persona_config['name']} using tool: {tool_call['name']}")
+                        logger.info(f"   Arguments: {tool_call['args']}")
 
-                # Execute tools and get results
-                from langchain_core.messages import ToolMessage
-                for tool_call in response.tool_calls:
-                    tool_name = tool_call['name']
-                    tool_args = tool_call['args']
+                    # Add assistant message with tool calls
+                    messages.append(response)
 
-                    # Find and execute the tool
-                    tool_result = None
-                    for tool in self.tools:
-                        if tool.name == tool_name:
-                            try:
-                                tool_result = await tool.ainvoke(tool_args)
-                                logger.info(f"✅ Tool result: {tool_result[:200]}...")
-                            except Exception as e:
-                                tool_result = f"Error: {str(e)}"
-                                logger.error(f"❌ Tool error: {e}")
-                            break
+                    # Execute tools and get results
+                    from langchain_core.messages import ToolMessage
+                    for tool_call in response.tool_calls:
+                        tool_name = tool_call['name']
+                        tool_args = tool_call['args']
 
-                    # Add tool result to messages
-                    messages.append(ToolMessage(
-                        content=str(tool_result),
-                        tool_call_id=tool_call['id']
-                    ))
+                        # Find and execute the tool
+                        tool_result = None
+                        for tool in self.tools:
+                            if tool.name == tool_name:
+                                try:
+                                    print(f"\n⏳ Executing {tool_name}...")
+                                    tool_result = await tool.ainvoke(tool_args)
+                                    print(f"✅ Result received: {len(str(tool_result))} characters")
+                                    print(f"📄 Preview: {str(tool_result)[:300]}...")
+                                    logger.info(f"✅ Tool result: {tool_result[:200]}...")
+                                except Exception as e:
+                                    tool_result = f"Error: {str(e)}"
+                                    print(f"❌ Tool error: {e}")
+                                    logger.error(f"❌ Tool error: {e}")
+                                break
 
-                # Continue loop to let LLM process tool results
-                continue
+                        # Add tool result to messages
+                        messages.append(ToolMessage(
+                            content=str(tool_result),
+                            tool_call_id=tool_call['id']
+                        ))
+
+                    print("="*80 + "\n")
+
+                    # Continue loop to let LLM process tool results
+                    continue
+                else:
+                    # No more tool calls, this is the final response
+                    response_text = response.content
+                    break
             else:
-                # No more tool calls, this is the final response
-                response_text = response.content
-                break
+                # Max iterations reached, use last response
+                response_text = response.content if hasattr(response, 'content') else str(response)
         else:
-            # Max iterations reached, use last response
-            response_text = response.content if hasattr(response, 'content') else str(response)
+            # No tools, generate response directly
+            response = await self.llm.ainvoke(messages)
+            response_text = response.content
 
         # Parse response (simple split for now)
         lines = response_text.split('\n')

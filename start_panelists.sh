@@ -14,25 +14,25 @@ mkdir -p logs
 
 # Start right_politician
 echo "Starting Right Politician on port 10001..."
-uv run python -m src.panelist --persona right_politician --port 10001 > logs/right_politician.log 2>&1 &
+uv run python -u -m src.panelist --persona right_politician --port 10001 > logs/right_politician.log 2>&1 &
 echo $! > logs/right_politician.pid
 RIGHT_POLITICIAN_PID=$!
 
 # Start right_scholar
 echo "Starting Right Scholar on port 10002..."
-uv run python -m src.panelist --persona right_scholar --port 10002 > logs/right_scholar.log 2>&1 &
+uv run python -u -m src.panelist --persona right_scholar --port 10002 > logs/right_scholar.log 2>&1 &
 echo $! > logs/right_scholar.pid
 RIGHT_SCHOLAR_PID=$!
 
 # Start left_politician
 echo "Starting Left Politician on port 10003..."
-uv run python -m src.panelist --persona left_politician --port 10003 > logs/left_politician.log 2>&1 &
+uv run python -u -m src.panelist --persona left_politician --port 10003 > logs/left_politician.log 2>&1 &
 echo $! > logs/left_politician.pid
 LEFT_POLITICIAN_PID=$!
 
 # Start left_scholar
 echo "Starting Left Scholar on port 10004..."
-uv run python -m src.panelist --persona left_scholar --port 10004 > logs/left_scholar.log 2>&1 &
+uv run python -u -m src.panelist --persona left_scholar --port 10004 > logs/left_scholar.log 2>&1 &
 echo $! > logs/left_scholar.pid
 LEFT_SCHOLAR_PID=$!
 

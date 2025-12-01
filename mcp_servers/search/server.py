@@ -10,11 +10,18 @@ It enables debate agents (panelists and moderator) to:
 """
 
 import os
+from pathlib import Path
 from typing import Any, Literal
 
+from dotenv import load_dotenv
 from fastmcp import FastMCP
 from tavily import AsyncTavilyClient
 
+
+# Load environment variables from project root .env file
+project_root = Path(__file__).parent.parent.parent
+dotenv_path = project_root / ".env"
+load_dotenv(dotenv_path)
 
 # Initialize FastMCP server
 mcp = FastMCP("debate-search", dependencies=["tavily-python"])
@@ -23,8 +30,9 @@ mcp = FastMCP("debate-search", dependencies=["tavily-python"])
 tavily_api_key = os.getenv("TAVILY_API_KEY")
 if not tavily_api_key:
     raise ValueError(
-        "TAVILY_API_KEY environment variable is required. "
-        "Get your API key from https://tavily.com"
+        "TAVILY_API_KEY environment variable is not set\n"
+        "Please add your Tavily API key to .env file\n"
+        "Get your key from https://tavily.com"
     )
 
 tavily = AsyncTavilyClient(api_key=tavily_api_key)

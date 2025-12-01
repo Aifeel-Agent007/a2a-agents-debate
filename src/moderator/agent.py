@@ -49,7 +49,7 @@ class ModeratorAgent:
         self.panelist_clients: dict[str, A2AClient] = {}
         for persona, url in panelist_urls.items():
             self.panelist_clients[persona] = A2AClient(
-                httpx_client=httpx.AsyncClient(timeout=60.0),  # 60 second timeout for LLM processing
+                httpx_client=httpx.AsyncClient(timeout=180.0),  # 180 second timeout for LLM + MCP tool processing
                 url=url
             )
 

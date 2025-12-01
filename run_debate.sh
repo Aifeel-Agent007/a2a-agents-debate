@@ -6,6 +6,6 @@ echo "Running test debate..."
 echo "Make sure all servers (panelists and moderator) are running!"
 echo ""
 
-# Use uv run to ensure proper environment
+# Use uv run to ensure proper environment (with unbuffered output)
 cd "$(dirname "$0")"
-uv run python src/client/test_debate.py
+uv run python -u src/client/test_debate.py
