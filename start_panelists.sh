@@ -12,6 +12,17 @@ echo ""
 # Create logs directory if it doesn't exist
 mkdir -p logs
 
+# Start MCP Search Server
+echo "Starting MCP Search Server..."
+./mcp_servers/search/run.sh > logs/mcp_search.log 2>&1 &
+echo $! > logs/mcp_search.pid
+MCP_SEARCH_PID=$!
+echo "  MCP Search Server: PID $MCP_SEARCH_PID"
+echo ""
+
+# Wait for MCP server to initialize
+sleep 2
+
 # Start right_politician
 echo "Starting Right Politician on port 10001..."
 uv run python -u -m src.panelist --persona right_politician --port 10001 > logs/right_politician.log 2>&1 &
@@ -37,13 +48,14 @@ echo $! > logs/left_scholar.pid
 LEFT_SCHOLAR_PID=$!
 
 echo ""
-echo "All panelists started!"
+echo "All servers started!"
+echo "  MCP Search Server: PID $MCP_SEARCH_PID - log: logs/mcp_search.log"
 echo "  Right Politician: PID $RIGHT_POLITICIAN_PID (port 10001) - log: logs/right_politician.log"
 echo "  Right Scholar: PID $RIGHT_SCHOLAR_PID (port 10002) - log: logs/right_scholar.log"
 echo "  Left Politician: PID $LEFT_POLITICIAN_PID (port 10003) - log: logs/left_politician.log"
 echo "  Left Scholar: PID $LEFT_SCHOLAR_PID (port 10004) - log: logs/left_scholar.log"
 echo ""
-echo "To stop all panelists, run:"
+echo "To stop all servers, run:"
 echo "  kill \$(cat logs/*.pid)"
 echo ""
 echo "To view logs:"

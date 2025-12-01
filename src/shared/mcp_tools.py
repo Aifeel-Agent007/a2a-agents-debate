@@ -1,37 +1,130 @@
-"""MCP tools integration for debate agents.
+"""MCP tools integration for debate agents - Version 2 with stable connections.
 
-This module provides LangChain tool wrappers that call Tavily API directly,
-bypassing the FastMCP layer due to async resource management issues.
+This version uses a single, long-lived MCP client connection that is shared
+across all tool calls, avoiding the resource management issues.
 """
 
 import os
-import json
-from typing import Any
-from dotenv import load_dotenv
-from tavily import AsyncTavilyClient
+import asyncio
+from typing import Any, Optional
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from langchain_core.tools import tool
 
 from .utils import setup_logging
 
 logger = setup_logging(__name__)
 
-# Load environment variables
-load_dotenv()
+
+class MCPSearchManager:
+    """Singleton manager for MCP search client with connection pooling."""
+
+    _instance: Optional['MCPSearchManager'] = None
+    _lock = asyncio.Lock()
+
+    def __init__(self):
+        """Initialize MCP search manager."""
+        self.server_params = StdioServerParameters(
+            command="python",
+            args=["mcp_servers/search/server.py"],
+            env={
+                **os.environ,
+                "TAVILY_API_KEY": os.getenv("TAVILY_API_KEY", ""),
+            },
+        )
+        self._session: Optional[ClientSession] = None
+        self._read = None
+        self._write = None
+        self._stdio_context = None
+        self._session_context = None
+
+    @classmethod
+    async def get_instance(cls) -> 'MCPSearchManager':
+        """Get or create singleton instance."""
+        if cls._instance is None:
+            async with cls._lock:
+                if cls._instance is None:
+                    cls._instance = MCPSearchManager()
+                    await cls._instance._initialize()
+        return cls._instance
+
+    async def _initialize(self):
+        """Initialize MCP connection."""
+        try:
+            logger.info("🔌 Initializing MCP Search connection...")
+
+            # Start stdio client
+            self._stdio_context = stdio_client(self.server_params)
+            self._read, self._write = await self._stdio_context.__aenter__()
+
+            # Create session
+            self._session_context = ClientSession(self._read, self._write)
+            self._session = await self._session_context.__aenter__()
+
+            # Initialize session
+            await self._session.initialize()
+
+            logger.info("✅ MCP Search connection established")
+            print("✅ [MCP MANAGER] Connection established", flush=True)
+
+        except Exception as e:
+            logger.error(f"❌ Failed to initialize MCP connection: {e}")
+            raise
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> str:
+        """Call an MCP tool using the persistent connection.
+
+        Args:
+            tool_name: Name of the tool to call
+            arguments: Tool arguments
+
+        Returns:
+            Tool result as string
+        """
+        if not self._session:
+            raise RuntimeError("MCP connection not initialized")
+
+        try:
+            # Log tool call
+            print(f"\n🌐 [MCP SERVER] Calling {tool_name}", flush=True)
+            print(f"   📝 Arguments: {arguments}", flush=True)
+            logger.info(f"🌐 MCP Server: Calling {tool_name}")
+            logger.info(f"   📝 Arguments: {arguments}")
+
+            result = await self._session.call_tool(tool_name, arguments=arguments)
+
+            # Extract text from result
+            if hasattr(result, 'content') and result.content:
+                text_parts = []
+                for item in result.content:
+                    if hasattr(item, 'text'):
+                        text_parts.append(item.text)
+                result_text = "\n".join(text_parts)
+            else:
+                result_text = str(result)
+
+            print(f"✅ [MCP SERVER] {tool_name} completed", flush=True)
+            print(f"   📄 Result length: {len(result_text)} characters", flush=True)
+            logger.info(f"✅ MCP Server: {tool_name} completed")
+            logger.info(f"   📄 Result preview: {result_text[:150]}...")
+
+            return result_text
+
+        except Exception as e:
+            print(f"❌ [MCP SERVER] Error: {e}", flush=True)
+            logger.error(f"❌ MCP Server: Error calling {tool_name}: {e}", exc_info=True)
+            return f"Error: {str(e)}"
+
+    async def close(self):
+        """Close MCP connection."""
+        if self._session_context:
+            await self._session_context.__aexit__(None, None, None)
+        if self._stdio_context:
+            await self._stdio_context.__aexit__(None, None, None)
+        logger.info("🔌 MCP connection closed")
 
 
-def get_tavily_client() -> AsyncTavilyClient:
-    """Get a Tavily client instance.
-
-    Returns:
-        AsyncTavilyClient instance
-    """
-    api_key = os.getenv("TAVILY_API_KEY")
-    if not api_key:
-        raise ValueError("TAVILY_API_KEY environment variable not set")
-    return AsyncTavilyClient(api_key=api_key)
-
-
-# LangChain tool wrappers calling Tavily directly
+# LangChain tool wrappers for MCP functions
 @tool
 async def search_web_tool(
     query: str,
@@ -53,43 +146,22 @@ async def search_web_tool(
     Returns:
         Search results as formatted text
     """
-    print(f"\n🔍 [SEARCH TOOL] search_web_tool", flush=True)
+    print(f"\n🔍 [MCP TOOL] search_web_tool", flush=True)
     print(f"   Query: '{query}'", flush=True)
     print(f"   Max results: {max_results}, Depth: {search_depth}", flush=True)
     logger.info(f"🔍 [TOOL] search_web_tool called with query: '{query}'")
 
-    try:
-        client = get_tavily_client()
-
-        print(f"🌐 [TAVILY API] Performing search...", flush=True)
-        result = await client.search(
-            query=query,
-            max_results=max_results,
-            search_depth=search_depth,
-            include_answer=include_answer
-        )
-
-        # Format results
-        formatted = f"Search results for: {query}\n\n"
-
-        if include_answer and result.get('answer'):
-            formatted += f"Answer: {result['answer']}\n\n"
-
-        for i, item in enumerate(result.get('results', []), 1):
-            formatted += f"{i}. {item.get('title', 'No title')}\n"
-            formatted += f"   URL: {item.get('url', 'No URL')}\n"
-            formatted += f"   {item.get('content', 'No content')}\n\n"
-
-        print(f"✅ [TAVILY API] Search completed - {len(result.get('results', []))} results", flush=True)
-        logger.info(f"✅ Search completed: {len(result.get('results', []))} results")
-
-        return formatted
-
-    except Exception as e:
-        error_msg = f"Error searching web: {str(e)}"
-        print(f"❌ [TAVILY API] {error_msg}", flush=True)
-        logger.error(f"❌ {error_msg}", exc_info=True)
-        return error_msg
+    manager = await MCPSearchManager.get_instance()
+    result = await manager.call_tool(
+        "search_web",
+        arguments={
+            "query": query,
+            "max_results": max_results,
+            "search_depth": search_depth,
+            "include_answer": include_answer,
+        },
+    )
+    return result
 
 
 @tool
@@ -109,30 +181,20 @@ async def get_quick_answer_tool(
     Returns:
         A concise answer to the question
     """
-    print(f"\n❓ [ANSWER TOOL] get_quick_answer_tool", flush=True)
+    print(f"\n❓ [MCP TOOL] get_quick_answer_tool", flush=True)
     print(f"   Question: '{question}'", flush=True)
     print(f"   Search depth: {search_depth}", flush=True)
     logger.info(f"❓ [TOOL] get_quick_answer_tool called with question: '{question}'")
 
-    try:
-        client = get_tavily_client()
-
-        print(f"🌐 [TAVILY API] Getting quick answer...", flush=True)
-        answer = await client.qna_search(
-            query=question,
-            search_depth=search_depth
-        )
-
-        print(f"✅ [TAVILY API] Answer received", flush=True)
-        logger.info(f"✅ Answer received: {answer[:100]}...")
-
-        return answer
-
-    except Exception as e:
-        error_msg = f"Error getting answer: {str(e)}"
-        print(f"❌ [TAVILY API] {error_msg}", flush=True)
-        logger.error(f"❌ {error_msg}", exc_info=True)
-        return error_msg
+    manager = await MCPSearchManager.get_instance()
+    result = await manager.call_tool(
+        "get_quick_answer",
+        arguments={
+            "question": question,
+            "search_depth": search_depth,
+        },
+    )
+    return result
 
 
 @tool
@@ -155,31 +217,21 @@ async def get_context_tool(
     Returns:
         A formatted context string
     """
-    print(f"\n📚 [CONTEXT TOOL] get_context_tool", flush=True)
+    print(f"\n📚 [MCP TOOL] get_context_tool", flush=True)
     print(f"   Topic: '{query}'", flush=True)
     print(f"   Max tokens: {max_tokens}, Depth: {search_depth}", flush=True)
     logger.info(f"📚 [TOOL] get_context_tool called for topic: '{query}'")
 
-    try:
-        client = get_tavily_client()
-
-        print(f"🌐 [TAVILY API] Getting context...", flush=True)
-        context = await client.get_search_context(
-            query=query,
-            max_tokens=max_tokens,
-            search_depth=search_depth
-        )
-
-        print(f"✅ [TAVILY API] Context received - {len(context)} characters", flush=True)
-        logger.info(f"✅ Context received: {len(context)} characters")
-
-        return context
-
-    except Exception as e:
-        error_msg = f"Error getting context: {str(e)}"
-        print(f"❌ [TAVILY API] {error_msg}", flush=True)
-        logger.error(f"❌ {error_msg}", exc_info=True)
-        return error_msg
+    manager = await MCPSearchManager.get_instance()
+    result = await manager.call_tool(
+        "get_context",
+        arguments={
+            "query": query,
+            "max_tokens": max_tokens,
+            "search_depth": search_depth,
+        },
+    )
+    return result
 
 
 @tool
@@ -199,55 +251,21 @@ async def verify_fact_tool(
     Returns:
         Verification result with evidence
     """
-    print(f"\n✓ [VERIFY TOOL] verify_fact_tool", flush=True)
+    print(f"\n✓ [MCP TOOL] verify_fact_tool", flush=True)
     print(f"   Claim: '{claim}'", flush=True)
     if context:
         print(f"   Context: '{context[:100]}...'", flush=True)
     logger.info(f"✓ [TOOL] verify_fact_tool called for claim: '{claim}'")
 
-    try:
-        client = get_tavily_client()
-
-        # Build search query
-        search_query = claim
-        if context:
-            search_query += f" {context}"
-
-        print(f"🌐 [TAVILY API] Verifying fact...", flush=True)
-
-        # Get both answer and search results
-        answer = await client.qna_search(
-            query=f"Is this claim true: {claim}",
-            search_depth="advanced"
-        )
-
-        search_response = await client.search(
-            query=search_query,
-            max_results=3,
-            search_depth="advanced",
-            include_answer=False
-        )
-
-        # Format response
-        formatted = f"Fact check for: {claim}\n\n"
-        formatted += f"Answer: {answer}\n\n"
-        formatted += "Supporting evidence:\n"
-
-        for i, item in enumerate(search_response.get('results', []), 1):
-            formatted += f"{i}. {item.get('title', 'No title')}\n"
-            formatted += f"   {item.get('content', 'No content')[:200]}...\n"
-            formatted += f"   Source: {item.get('url', 'No URL')}\n\n"
-
-        print(f"✅ [TAVILY API] Fact verification completed", flush=True)
-        logger.info(f"✅ Fact verification completed")
-
-        return formatted
-
-    except Exception as e:
-        error_msg = f"Error verifying fact: {str(e)}"
-        print(f"❌ [TAVILY API] {error_msg}", flush=True)
-        logger.error(f"❌ {error_msg}", exc_info=True)
-        return error_msg
+    manager = await MCPSearchManager.get_instance()
+    result = await manager.call_tool(
+        "verify_fact",
+        arguments={
+            "claim": claim,
+            "context": context,
+        },
+    )
+    return result
 
 
 def get_search_tools() -> list:
