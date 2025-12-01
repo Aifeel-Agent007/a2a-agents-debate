@@ -5,10 +5,12 @@ from typing import Any
 from langchain_anthropic import ChatAnthropic
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.prebuilt import create_react_agent
 from pydantic import BaseModel
 
 from ..shared.models import PanelistResponse
 from ..shared.utils import setup_logging
+from ..shared.mcp_tools import get_search_tools
 from .personas import get_persona, PersonaType
 
 logger = setup_logging(__name__)
@@ -47,13 +49,16 @@ class PanelistAgent:
             temperature=0.7,
         )
 
+        # Get MCP search tools
+        self.tools = get_search_tools()
+
         # Create memory saver
         self.memory = MemorySaver()
 
         # Build graph
         self.graph = self._build_graph()
 
-        logger.info(f"Initialized {self.persona_config['name']} agent")
+        logger.info(f"Initialized {self.persona_config['name']} agent with {len(self.tools)} MCP tools")
 
     def _build_graph(self) -> StateGraph:
         """Build the LangGraph for panelist.
@@ -74,8 +79,8 @@ class PanelistAgent:
 
         return workflow.compile(checkpointer=self.memory)
 
-    def _generate_response(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Generate response based on persona.
+    async def _generate_response(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Generate response based on persona with ReAct pattern.
 
         Args:
             state: Current state
@@ -92,20 +97,76 @@ class PanelistAgent:
         if previous_context and round_number > 1:
             context_info = f"\n\n이전 라운드 정보:\n{previous_context}"
 
-        prompt = f"""{self.persona_config['system_prompt']}
+        system_prompt = f"""{self.persona_config['system_prompt']}
 
 토론 주제: {topic}
 현재 라운드: {round_number}{context_info}
 
 위 토론 주제에 대해 당신의 관점에서 의견을 제시해주세요.
 
-응답은 다음 형식으로 작성해주세요:
+당신은 필요한 경우 다음 도구들을 사용할 수 있습니다:
+- search_web_tool: 웹에서 정보 검색
+- get_quick_answer_tool: 빠른 답변 얻기
+- get_context_tool: 종합적인 배경 정보
+- verify_fact_tool: 팩트 검증
+
+도구 사용은 선택사항입니다. 필요하지 않다면 바로 답변하세요.
+
+최종 응답은 반드시 다음 형식으로 작성해주세요:
 1. 의견 (Opinion): 당신의 주장을 명확하게 2-3문장으로 작성
 2. 근거 (Reasoning): 당신의 의견을 뒷받침하는 논리적 근거를 3-5문장으로 작성"""
 
-        # Generate response
-        response = self.llm.invoke(prompt)
-        response_text = response.content
+        # ReAct loop: Allow LLM to use tools and then generate final response
+        messages = [{"role": "user", "content": system_prompt}]
+        llm_with_tools = self.llm.bind_tools(self.tools)
+
+        max_iterations = 5
+        for iteration in range(max_iterations):
+            response = await llm_with_tools.ainvoke(messages)
+
+            # Check if LLM wants to use tools
+            if hasattr(response, 'tool_calls') and response.tool_calls:
+                # Log tool usage
+                for tool_call in response.tool_calls:
+                    logger.info(f"🔍 {self.persona_config['name']} using tool: {tool_call['name']}")
+                    logger.info(f"   Arguments: {tool_call['args']}")
+
+                # Add assistant message with tool calls
+                messages.append(response)
+
+                # Execute tools and get results
+                from langchain_core.messages import ToolMessage
+                for tool_call in response.tool_calls:
+                    tool_name = tool_call['name']
+                    tool_args = tool_call['args']
+
+                    # Find and execute the tool
+                    tool_result = None
+                    for tool in self.tools:
+                        if tool.name == tool_name:
+                            try:
+                                tool_result = await tool.ainvoke(tool_args)
+                                logger.info(f"✅ Tool result: {tool_result[:200]}...")
+                            except Exception as e:
+                                tool_result = f"Error: {str(e)}"
+                                logger.error(f"❌ Tool error: {e}")
+                            break
+
+                    # Add tool result to messages
+                    messages.append(ToolMessage(
+                        content=str(tool_result),
+                        tool_call_id=tool_call['id']
+                    ))
+
+                # Continue loop to let LLM process tool results
+                continue
+            else:
+                # No more tool calls, this is the final response
+                response_text = response.content
+                break
+        else:
+            # Max iterations reached, use last response
+            response_text = response.content if hasattr(response, 'content') else str(response)
 
         # Parse response (simple split for now)
         lines = response_text.split('\n')

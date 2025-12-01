@@ -12,6 +12,7 @@ from a2a.types import SendMessageRequest
 
 from ..shared.models import DebateState, PanelistResponse, DebateRound
 from ..shared.utils import setup_logging
+from ..shared.mcp_tools import get_search_tools
 
 logger = setup_logging(__name__)
 
@@ -38,6 +39,9 @@ class ModeratorAgent:
             temperature=0.5,
         )
 
+        # Get MCP search tools
+        self.tools = get_search_tools()
+
         # Create memory saver
         self.memory = MemorySaver()
 
@@ -55,7 +59,7 @@ class ModeratorAgent:
         # Build graph
         self.graph = self._build_graph()
 
-        logger.info("Initialized Moderator agent")
+        logger.info(f"Initialized Moderator agent with {len(self.tools)} MCP tools")
 
     def _build_graph(self) -> StateGraph:
         """Build the LangGraph for moderator.
