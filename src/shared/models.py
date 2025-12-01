@@ -26,11 +26,25 @@ class DebateRound(BaseModel):
 class DebateState(TypedDict):
     """State for the moderator's LangGraph."""
 
+    # Main topic
     topic: str
-    round_number: int
-    max_rounds: int
-    panel_responses: list[PanelistResponse]
-    debate_history: list[DebateRound]
+
+    # Research phase
+    research_data: str
+
+    # Subtopic management
+    subtopics: list[dict]
+    current_subtopic_index: int
+    total_allocated_minutes: int
+
+    # Current round (within subtopic)
+    speakers_this_round: list[str]
+    next_speaker: str | None
+    panel_responses: list[dict]
+
+    # History
+    debate_history: list[dict]
+
+    # Control
     should_continue: bool
     final_summary: str | None
-    current_panelist: str | None

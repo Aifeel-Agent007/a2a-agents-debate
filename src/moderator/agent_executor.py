@@ -61,10 +61,56 @@ class ModeratorExecutor(AgentExecutor):
 
             # Extract results
             debate_history = result.get("debate_history", [])
+            subtopics = result.get("subtopics", [])
+            research_data = result.get("research_data", "")
             final_summary = result.get("final_summary", "요약을 생성할 수 없습니다.")
 
-            # Create debate history artifact
-            history_text = format_debate_history(debate_history)
+            # Create research data artifact (if exists)
+            if research_data:
+                await updater.add_artifact(
+                    parts=[
+                        {
+                            "kind": "text",
+                            "text": f"# Background Research\n\n{research_data[:1000]}...",  # Limit to 1000 chars
+                        }
+                    ],
+                    name="background_research"
+                )
+
+            # Create subtopics overview artifact
+            if subtopics:
+                subtopics_text = "# Debate Subtopics\n\n"
+                for st in subtopics:
+                    subtopics_text += f"## {st['index']+1}. {st['title']}\n"
+                    subtopics_text += f"**Description**: {st['description']}\n"
+                    subtopics_text += f"**Time**: {st['actual_minutes']:.1f} / {st['allocated_minutes']:.1f} minutes\n"
+                    subtopics_text += f"**Importance Score**: {st['importance_score']}/10\n\n"
+
+                await updater.add_artifact(
+                    parts=[
+                        {
+                            "kind": "text",
+                            "text": subtopics_text,
+                        }
+                    ],
+                    name="subtopics_overview"
+                )
+
+            # Create debate history artifact (grouped by subtopics)
+            history_text = "# Debate History\n\n"
+            for entry in debate_history:
+                subtopic_info = entry.get("subtopic", {})
+                history_text += f"## Subtopic: {subtopic_info.get('title', 'Unknown')}\n"
+                history_text += f"Time: {subtopic_info.get('actual_minutes', 0):.1f}/{subtopic_info.get('allocated_minutes', 0):.1f} min\n\n"
+
+                responses = entry.get("responses", [])
+                for resp in responses:
+                    persona = resp.get("persona", "Unknown")
+                    stance = resp.get("stance", "")
+                    opinion = resp.get("opinion", "")
+                    history_text += f"### {persona} ({stance})\n{opinion}\n\n"
+
+                history_text += "---\n\n"
 
             await updater.add_artifact(
                 parts=[
@@ -88,6 +134,8 @@ class ModeratorExecutor(AgentExecutor):
             )
 
             # Create detailed JSON artifact
+            total_time = sum(st["actual_minutes"] for st in subtopics) if subtopics else 0
+
             await updater.add_artifact(
                 parts=[
                     {
@@ -95,7 +143,9 @@ class ModeratorExecutor(AgentExecutor):
                         "text": json.dumps(
                             {
                                 "topic": topic,
-                                "total_rounds": len(debate_history),
+                                "total_subtopics": len(subtopics),
+                                "total_time_minutes": total_time,
+                                "subtopics": subtopics,
                                 "debate_history": debate_history,
                                 "final_summary": final_summary,
                             },

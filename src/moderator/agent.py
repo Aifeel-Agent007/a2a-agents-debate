@@ -61,8 +61,186 @@ class ModeratorAgent:
 
         logger.info(f"Initialized Moderator agent with {len(self.tools)} MCP tools")
 
+    async def _research_topic(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Research the debate topic using MCP search tools.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state with research_data
+        """
+        topic = state["topic"]
+        logger.info(f"Researching topic: {topic}")
+
+        research_data = ""
+
+        try:
+            # Call search_web tool
+            search_tool = next((t for t in self.tools if t.name == "search_web"), None)
+            if search_tool:
+                logger.info("Using search_web tool...")
+                search_results = await search_tool.ainvoke({
+                    "query": topic,
+                    "max_results": 5,
+                    "search_depth": "advanced"
+                })
+                research_data += f"Search Results:\n{search_results}\n\n"
+
+            # Call get_context tool
+            context_tool = next((t for t in self.tools if t.name == "get_context"), None)
+            if context_tool:
+                logger.info("Using get_context tool...")
+                context_results = await context_tool.ainvoke({"topic": topic})
+                research_data += f"Context:\n{context_results}\n"
+
+            logger.info(f"Research completed: {len(research_data)} characters")
+
+        except Exception as e:
+            logger.error(f"Error during research: {e}", exc_info=True)
+            research_data = f"Research failed: {e}\nProceeding with generic subtopics."
+
+        return {
+            **state,
+            "research_data": research_data
+        }
+
+    def _generate_subtopics(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Generate 4-6 subtopics with importance scores and time allocation.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state with subtopics
+        """
+        topic = state["topic"]
+        research = state.get("research_data", "")
+        logger.info("Generating subtopics...")
+
+        prompt = f"""당신은 토론 사회자입니다. 다음 주제에 대한 토론을 4-6개의 부주제로 나누어주세요.
+
+주제: {topic}
+
+배경 지식:
+{research[:2000] if research else '배경 지식 없음'}
+
+각 부주제에 대해 다음을 제공하세요:
+1. 제목 (간결하게, 10자 이내)
+2. 설명 (2-3문장)
+3. 중요도 점수 (1-10, 10이 가장 중요)
+
+JSON 형식으로만 출력하세요 (다른 텍스트 없이):
+{{
+  "subtopics": [
+    {{"title": "경제적 영향", "description": "AI가 경제와 고용에 미치는 영향을 다룹니다.", "importance_score": 8}},
+    {{"title": "윤리적 문제", "description": "AI의 윤리적 딜레마와 책임 소재를 논의합니다.", "importance_score": 9}}
+  ]
+}}
+"""
+
+        try:
+            response = self.llm.invoke(prompt)
+            content = response.content.strip()
+
+            # Extract JSON from response
+            if "```json" in content:
+                content = content.split("```json")[1].split("```")[0].strip()
+            elif "```" in content:
+                content = content.split("```")[1].split("```")[0].strip()
+
+            data = json.loads(content)
+
+            # Validate and calculate time allocations
+            if "subtopics" not in data or not data["subtopics"]:
+                raise ValueError("No subtopics generated")
+
+            subtopics_data = data["subtopics"]
+            if len(subtopics_data) < 4:
+                raise ValueError(f"Only {len(subtopics_data)} subtopics generated, need at least 4")
+
+            # Limit to 6 subtopics
+            subtopics_data = subtopics_data[:6]
+
+            total_score = sum(s.get("importance_score", 5) for s in subtopics_data)
+            subtopics = []
+
+            for i, st in enumerate(subtopics_data):
+                score = st.get("importance_score", 5)
+                allocated_min = (score / total_score) * 100
+                subtopics.append({
+                    "index": i,
+                    "title": st.get("title", f"Subtopic {i+1}"),
+                    "description": st.get("description", ""),
+                    "importance_score": score,
+                    "allocated_minutes": allocated_min,
+                    "actual_minutes": 0.0,
+                    "responses": []
+                })
+
+            logger.info(f"Generated {len(subtopics)} subtopics:")
+            for st in subtopics:
+                logger.info(f"  {st['index']+1}. {st['title']} ({st['allocated_minutes']:.1f} min)")
+
+            return {
+                **state,
+                "subtopics": subtopics,
+                "total_allocated_minutes": 100
+            }
+
+        except Exception as e:
+            logger.error(f"Error generating subtopics: {e}", exc_info=True)
+
+            # Fallback: Create generic subtopics with equal time
+            fallback_subtopics = [
+                {
+                    "index": i,
+                    "title": f"{topic} - 관점 {i+1}",
+                    "description": f"{topic}에 대한 {i+1}번째 관점",
+                    "importance_score": 5,
+                    "allocated_minutes": 25.0,
+                    "actual_minutes": 0.0,
+                    "responses": []
+                }
+                for i in range(4)
+            ]
+
+            logger.info("Using fallback subtopics with equal time allocation")
+
+            return {
+                **state,
+                "subtopics": fallback_subtopics,
+                "total_allocated_minutes": 100
+            }
+
+    def _initialize_subtopic(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Initialize a subtopic for debate.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state
+        """
+        current_idx = state.get("current_subtopic_index", 0)
+        subtopics = state["subtopics"]
+        current_subtopic = subtopics[current_idx]
+
+        logger.info(f"\n{'='*80}")
+        logger.info(f"Starting Subtopic {current_idx + 1}/{len(subtopics)}")
+        logger.info(f"Title: {current_subtopic['title']}")
+        logger.info(f"Allocated Time: {current_subtopic['allocated_minutes']:.1f} minutes")
+        logger.info(f"{'='*80}\n")
+
+        return {
+            **state,
+            "current_subtopic_index": current_idx,
+            "speakers_this_round": [],
+            "panel_responses": []
+        }
+
     def _build_graph(self) -> StateGraph:
-        """Build the LangGraph for moderator.
+        """Build the LangGraph for moderator with subtopic-based flow.
 
         Returns:
             Compiled StateGraph
@@ -72,22 +250,33 @@ class ModeratorAgent:
         # Add nodes - use functools.partial for async functions with parameters
         from functools import partial
 
-        workflow.add_node("initialize_debate", self._initialize_debate)
+        # New subtopic-based nodes
+        workflow.add_node("research_topic", self._research_topic)
+        workflow.add_node("generate_subtopics", self._generate_subtopics)
+        workflow.add_node("initialize_subtopic", self._initialize_subtopic)
+
+        # Speaker and collection nodes (same as before)
         workflow.add_node("decide_next_speaker", self._decide_next_speaker)
         workflow.add_node("collect_right_politician", partial(self._collect_panel_response, persona="right_politician"))
         workflow.add_node("collect_right_scholar", partial(self._collect_panel_response, persona="right_scholar"))
         workflow.add_node("collect_left_politician", partial(self._collect_panel_response, persona="left_politician"))
         workflow.add_node("collect_left_scholar", partial(self._collect_panel_response, persona="left_scholar"))
+
+        # Round and subtopic management nodes
         workflow.add_node("check_round_complete", self._check_round_complete)
-        workflow.add_node("analyze_responses", self._analyze_responses)
-        workflow.add_node("decide_next", self._decide_next)
+        workflow.add_node("check_subtopic_status", self._check_subtopic_status)
+        workflow.add_node("move_to_next_subtopic", self._move_to_next_subtopic)
+
+        # Finalization
         workflow.add_node("finalize_debate", self._finalize_debate)
 
-        # Set entry point
-        workflow.set_entry_point("initialize_debate")
+        # Set entry point - start with research
+        workflow.set_entry_point("research_topic")
 
-        # New flow: initialize → decide speaker → collect → check complete
-        workflow.add_edge("initialize_debate", "decide_next_speaker")
+        # New flow: research → generate → initialize first subtopic
+        workflow.add_edge("research_topic", "generate_subtopics")
+        workflow.add_edge("generate_subtopics", "initialize_subtopic")
+        workflow.add_edge("initialize_subtopic", "decide_next_speaker")
 
         # Conditional routing to selected speaker
         workflow.add_conditional_edges(
@@ -107,25 +296,33 @@ class ModeratorAgent:
         workflow.add_edge("collect_left_politician", "check_round_complete")
         workflow.add_edge("collect_left_scholar", "check_round_complete")
 
-        # From check_round_complete, either continue round or analyze
+        # From check_round_complete, either continue round or check subtopic status
         workflow.add_conditional_edges(
             "check_round_complete",
             self._should_continue_round,
             {
                 "continue_round": "decide_next_speaker",
-                "analyze": "analyze_responses"
+                "analyze": "check_subtopic_status"
             }
         )
 
-        workflow.add_edge("analyze_responses", "decide_next")
-
-        # Conditional edge from decide_next
+        # From check_subtopic_status, either continue subtopic or move to next
         workflow.add_conditional_edges(
-            "decide_next",
-            self._should_continue,
+            "check_subtopic_status",
+            self._should_move_subtopic,
             {
-                "continue": "decide_next_speaker",
-                "end": "finalize_debate"
+                "continue_subtopic": "decide_next_speaker",
+                "move_subtopic": "move_to_next_subtopic"
+            }
+        )
+
+        # From move_to_next_subtopic, either initialize next or finalize
+        workflow.add_conditional_edges(
+            "move_to_next_subtopic",
+            self._has_more_subtopics,
+            {
+                "next_subtopic": "initialize_subtopic",
+                "finalize": "finalize_debate"
             }
         )
 
@@ -133,8 +330,99 @@ class ModeratorAgent:
 
         return workflow.compile(checkpointer=self.memory)
 
-    def _initialize_debate(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Initialize debate state.
+
+    def _check_subtopic_status(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Check if subtopic should continue or move to next.
+
+        Args:
+            state: Current state
+
+        Returns:
+            Updated state with should_move_subtopic flag
+        """
+        current_idx = state["current_subtopic_index"]
+        subtopics = state["subtopics"]
+        subtopic = subtopics[current_idx]
+
+        # Calculate actual time used (characters / 2000)
+        total_chars = sum(
+            len(r.get("opinion", "")) + len(r.get("reasoning", ""))
+            for r in subtopic["responses"]
+        )
+        actual_minutes = total_chars / 2000.0
+
+        # Update subtopic
+        subtopic["actual_minutes"] = actual_minutes
+
+        # Check if over allocation
+        allocated = subtopic["allocated_minutes"]
+        over_limit = actual_minutes > allocated * 1.2  # 20% buffer
+
+        logger.info(f"Subtopic time check: {actual_minutes:.1f}/{allocated:.1f} min")
+
+        # Ask LLM if discussion is productive
+        if not over_limit and len(subtopic["responses"]) >= 4:
+            recent_responses = subtopic["responses"][-4:]  # Last round
+
+            # Simplified responses for LLM
+            simplified_responses = [
+                {
+                    "persona": r.get("persona", "Unknown"),
+                    "opinion": r.get("opinion", "")[:200]  # First 200 chars
+                }
+                for r in recent_responses
+            ]
+
+            prompt = f"""다음 부주제에 대한 토론이 계속되어야 할까요?
+
+부주제: {subtopic['title']}
+현재 토론 시간: {actual_minutes:.1f}분 / 배정 시간: {allocated:.1f}분
+
+최근 발언:
+{json.dumps(simplified_responses, ensure_ascii=False, indent=2)}
+
+판단 기준:
+1. 새로운 관점이 제시되고 있는가?
+2. 토론이 심화되고 있는가?
+3. 패널들이 반복적인 주장만 하고 있지는 않은가?
+
+"CONTINUE" 또는 "MOVE" 중 하나만 답하세요."""
+
+            try:
+                response = self.llm.invoke(prompt)
+                decision = response.content.strip().upper()
+                should_move = "MOVE" in decision
+                logger.info(f"LLM decision: {decision} -> {'move' if should_move else 'continue'}")
+            except Exception as e:
+                logger.error(f"Error in LLM decision: {e}")
+                should_move = False
+
+        elif over_limit:
+            should_move = True
+            logger.info(f"Subtopic exceeded time limit (20% buffer), forcing move")
+        else:
+            # Not enough responses yet, continue
+            should_move = False
+
+        # If continuing, reset speakers_this_round and panel_responses for next round
+        if not should_move:
+            return {
+                **state,
+                "subtopics": subtopics,
+                "should_move_subtopic": should_move,
+                "speakers_this_round": [],  # Reset for next round
+                "panel_responses": []  # Reset for next round
+            }
+
+        # Update state
+        return {
+            **state,
+            "subtopics": subtopics,
+            "should_move_subtopic": should_move
+        }
+
+    def _move_to_next_subtopic(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Move to next subtopic or prepare to end debate.
 
         Args:
             state: Current state
@@ -142,19 +430,36 @@ class ModeratorAgent:
         Returns:
             Updated state
         """
-        logger.info(f"Initializing debate: {state.get('topic', '')}")
+        current_idx = state["current_subtopic_index"]
+        subtopics = state["subtopics"]
 
-        return {
-            **state,
-            "round_number": 1,
-            "max_rounds": 5,
-            "panel_responses": [],
-            "debate_history": [],
-            "should_continue": True,
-            "final_summary": None,
-            "speakers_this_round": [],  # NEW: Track who spoke this round
-            "next_speaker": None,  # NEW: Next speaker to be selected
-        }
+        # Save current subtopic to history
+        debate_history = state.get("debate_history", [])
+        debate_history.append({
+            "subtopic": subtopics[current_idx].copy(),
+            "responses": subtopics[current_idx]["responses"].copy()
+        })
+
+        # Check if more subtopics
+        if current_idx + 1 < len(subtopics):
+            logger.info(f"Moving to next subtopic ({current_idx + 2}/{len(subtopics)})")
+            return {
+                **state,
+                "current_subtopic_index": current_idx + 1,
+                "debate_history": debate_history,
+                "has_more_subtopics": True
+            }
+        else:
+            logger.info("All subtopics completed")
+            # Calculate total time used
+            total_time = sum(st["actual_minutes"] for st in subtopics)
+            logger.info(f"Total debate time: {total_time:.1f} minutes")
+
+            return {
+                **state,
+                "debate_history": debate_history,
+                "has_more_subtopics": False
+            }
 
     def _decide_next_speaker(self, state: dict[str, Any]) -> dict[str, Any]:
         """Decide which panelist should speak next using LLM.
@@ -166,7 +471,9 @@ class ModeratorAgent:
             Updated state with next_speaker selected
         """
         topic = state["topic"]
-        round_number = state["round_number"]
+        subtopics = state.get("subtopics", [])
+        current_idx = state.get("current_subtopic_index", 0)
+        current_subtopic = subtopics[current_idx] if subtopics else {}
         speakers_this_round = state.get("speakers_this_round", [])
 
         # Available speakers who haven't spoken this round
@@ -184,10 +491,12 @@ class ModeratorAgent:
             ])
 
         # Build prompt for LLM to decide next speaker
+        subtopic_info = f"Subtopic {current_idx + 1}/{len(subtopics)}: {current_subtopic.get('title', '')}" if current_subtopic else "No subtopic"
+
         prompt = f"""당신은 토론 사회자입니다. 다음 발언자를 결정해야 합니다.
 
 토론 주제: {topic}
-현재 라운드: {round_number}
+현재 부주제: {subtopic_info}
 
 이번 라운드 발언 현황:
 - 발언 완료: {', '.join(speakers_this_round) if speakers_this_round else '없음'}
@@ -252,37 +561,46 @@ class ModeratorAgent:
         logger.info(f"Collecting response from {persona}")
 
         topic = state["topic"]
-        round_number = state["round_number"]
+        subtopics = state["subtopics"]
+        current_idx = state["current_subtopic_index"]
+        current_subtopic = subtopics[current_idx]
 
-        # Prepare previous context for rounds > 1
-        previous_context = None
-        if round_number > 1 and state.get("debate_history"):
-            last_round = state["debate_history"][-1]
-            prev_responses = last_round.get("panelist_responses", [])
-            if prev_responses:
-                context_parts = []
-                for resp in prev_responses:
-                    context_parts.append(
-                        f"{resp.get('persona', 'Unknown')}: {resp.get('opinion', '')[:100]}..."
-                    )
-                previous_context = "\n".join(context_parts)
+        # Prepare previous context from this subtopic
+        previous_context = ""
+        if current_subtopic["responses"]:
+            context_parts = []
+            for resp in current_subtopic["responses"][-4:]:  # Last 4 responses
+                context_parts.append(
+                    f"{resp.get('persona', 'Unknown')}: {resp.get('opinion', '')[:150]}..."
+                )
+            previous_context = "\n".join(context_parts)
 
-        # Build query message
-        query = f"Topic: {topic}\nRound: {round_number}"
-        if previous_context:
-            query += f"\nContext: {previous_context}"
+        # Build query message with full subtopic context
+        query = f"""Main Topic: {topic}
+
+All Subtopics for this debate:
+{chr(10).join(f"{i+1}. {st['title']}" for i, st in enumerate(subtopics))}
+
+Current Focus (Subtopic {current_idx + 1}/{len(subtopics)}):
+Title: {current_subtopic['title']}
+Description: {current_subtopic['description']}
+Allocated Time: {current_subtopic['allocated_minutes']:.1f} minutes
+
+Previous responses in this subtopic:
+{previous_context if previous_context else '(첫 발언입니다)'}
+"""
 
         try:
             # Send message to panelist
             client = self.panelist_clients[persona]
             request = SendMessageRequest(
-                id=f"msg_{persona}_{round_number}",
+                id=f"msg_{persona}_{current_idx}_{len(current_subtopic['responses'])}",
                 jsonrpc="2.0",
                 method="message/send",
                 params={
                     "message": {
                         "kind": "message",
-                        "messageId": f"msg_{persona}_{round_number}",
+                        "messageId": f"msg_{persona}_{current_idx}_{len(current_subtopic['responses'])}",
                         "parts": [{"kind": "text", "text": query}],
                         "role": "user"
                     }
@@ -301,7 +619,10 @@ class ModeratorAgent:
                 if text_parts:
                     response_data = json.loads(text_parts[0].root.text)
 
-                    # Add to panel responses
+                    # Add to current subtopic responses
+                    current_subtopic["responses"].append(response_data)
+
+                    # Add to panel responses (for current round)
                     panel_responses = state.get("panel_responses", [])
                     panel_responses.append(response_data)
 
@@ -311,10 +632,16 @@ class ModeratorAgent:
 
                     # Real-time output: emit artifact if updater is available
                     if self.task_updater:
-                        await self._emit_panelist_response(self.task_updater, response_data, round_number)
+                        await self._emit_panelist_response(
+                            self.task_updater,
+                            response_data,
+                            current_idx,
+                            current_subtopic['title']
+                        )
 
                     return {
                         **state,
+                        "subtopics": subtopics,  # Updated with new response
                         "panel_responses": panel_responses,
                         "speakers_this_round": speakers_this_round
                     }
@@ -328,14 +655,16 @@ class ModeratorAgent:
         self,
         task_updater,
         response_data: dict[str, Any],
-        round_number: int
+        subtopic_index: int,
+        subtopic_title: str
     ) -> None:
         """Emit a panelist response as an artifact in real-time.
 
         Args:
             task_updater: TaskUpdater for emitting artifacts
             response_data: The panelist response data
-            round_number: Current round number
+            subtopic_index: Current subtopic index
+            subtopic_title: Current subtopic title
         """
         try:
             persona = response_data.get("persona", "Unknown")
@@ -343,11 +672,12 @@ class ModeratorAgent:
             opinion = response_data.get("opinion", "")
 
             # Format the response
-            formatted_response = f"🔵 Round {round_number}\n\n{persona} ({stance}):\n{opinion}\n"
+            formatted_response = f"🔵 Subtopic {subtopic_index + 1}: {subtopic_title}\n\n{persona} ({stance}):\n{opinion}\n"
 
             # Log to console for real-time monitoring
             logger.info(f"\n{'─'*80}")
-            logger.info(f"🔵 Round {round_number} - {persona} ({stance})")
+            logger.info(f"🔵 Subtopic {subtopic_index + 1}: {subtopic_title}")
+            logger.info(f"{persona} ({stance})")
             logger.info(f"{'─'*80}")
             logger.info(f"{opinion}")
             logger.info(f"{'─'*80}\n")
@@ -360,7 +690,7 @@ class ModeratorAgent:
                         "text": formatted_response,
                     }
                 ],
-                name=f"panelist_response_r{round_number}_{persona.replace(' ', '_')}"
+                name=f"panelist_response_s{subtopic_index}_{persona.replace(' ', '_')}"
             )
 
             logger.info(f"Emitted real-time response for {persona}")
@@ -401,114 +731,28 @@ class ModeratorAgent:
             logger.info(f"Round continues ({len(speakers_this_round)}/4 speakers)")
             return "continue_round"
 
-    def _analyze_responses(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Analyze collected responses.
+
+    def _should_move_subtopic(self, state: dict[str, Any]) -> Literal["continue_subtopic", "move_subtopic"]:
+        """Determine if we should move to next subtopic.
 
         Args:
             state: Current state
 
         Returns:
-            Updated state
+            "continue_subtopic" or "move_subtopic"
         """
-        logger.info("Analyzing responses")
+        return "move_subtopic" if state.get("should_move_subtopic", False) else "continue_subtopic"
 
-        topic = state["topic"]
-        round_number = state["round_number"]
-        panel_responses = state.get("panel_responses", [])
-
-        # Create a round record
-        round_data = {
-            "round_number": round_number,
-            "topic": topic,
-            "panelist_responses": panel_responses,
-            "summary": None
-        }
-
-        # Add to debate history
-        debate_history = state.get("debate_history", [])
-        debate_history.append(round_data)
-
-        # Clear panel responses and speakers for next round
-        return {
-            **state,
-            "debate_history": debate_history,
-            "panel_responses": [],
-            "speakers_this_round": []  # Reset for next round
-        }
-
-    def _decide_next(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Decide whether to continue or end the debate.
+    def _has_more_subtopics(self, state: dict[str, Any]) -> Literal["next_subtopic", "finalize"]:
+        """Determine if there are more subtopics.
 
         Args:
             state: Current state
 
         Returns:
-            Updated state
+            "next_subtopic" or "finalize"
         """
-        logger.info("Deciding whether to continue debate")
-
-        round_number = state["round_number"]
-        max_rounds = state["max_rounds"]
-        debate_history = state.get("debate_history", [])
-
-        # Check if we've reached max rounds
-        if round_number >= max_rounds:
-            logger.info(f"Reached max rounds ({max_rounds})")
-            return {
-                **state,
-                "should_continue": False
-            }
-
-        # Use LLM to decide if we should continue
-        if round_number >= 2:
-            # Get last two rounds for comparison
-            recent_rounds = debate_history[-2:]
-
-            prompt = f"""당신은 토론 사회자입니다. 다음 토론 내용을 검토하고, 토론을 계속해야 하는지 판단하세요.
-
-토론 주제: {state['topic']}
-현재 라운드: {round_number}
-
-최근 라운드 응답:
-{json.dumps([r.get('panelist_responses', []) for r in recent_rounds], ensure_ascii=False, indent=2)}
-
-다음 기준으로 판단하세요:
-1. 새로운 관점이나 논점이 제기되고 있는가?
-2. 패널들의 의견이 여전히 다양한가?
-3. 논의가 심화되고 있는가?
-
-"CONTINUE" 또는 "END" 중 하나만 답하세요."""
-
-            response = self.llm.invoke(prompt)
-            decision = response.content.strip().upper()
-
-            should_continue = "CONTINUE" in decision
-
-            logger.info(f"LLM decision: {decision} -> {'continue' if should_continue else 'end'}")
-
-            return {
-                **state,
-                "should_continue": should_continue,
-                "round_number": round_number + 1 if should_continue else round_number
-            }
-
-        # First round always continues
-        return {
-            **state,
-            "should_continue": True,
-            "round_number": round_number + 1
-        }
-
-    def _should_continue(self, state: dict[str, Any]) -> Literal["continue", "end"]:
-        """Determine the next edge based on should_continue.
-
-        Args:
-            state: Current state
-
-        Returns:
-            "continue" or "end"
-        """
-        return "continue" if state.get("should_continue", False) else "end"
+        return "next_subtopic" if state.get("has_more_subtopics", False) else "finalize"
 
     def _finalize_debate(self, state: dict[str, Any]) -> dict[str, Any]:
         """Finalize the debate and create summary.
@@ -523,28 +767,46 @@ class ModeratorAgent:
 
         topic = state["topic"]
         debate_history = state.get("debate_history", [])
+        subtopics = state.get("subtopics", [])
+
+        # Calculate total debate time
+        total_time = sum(st["actual_minutes"] for st in subtopics)
+        allocated_time = sum(st["allocated_minutes"] for st in subtopics)
+
+        logger.info(f"Total debate time: {total_time:.1f} minutes (allocated: {allocated_time:.1f})")
 
         # ===== 요약 생성 비활성화 =====
         # 요약 생성을 건너뛰고 기본 메시지만 반환합니다.
-        # 요약을 다시 활성화하려면 아래 주석을 해제하고 이 섹션을 주석 처리하세요.
 
-        summary = "토론이 완료되었습니다. (요약 생성 비활성화됨)"
+        summary = f"""토론이 완료되었습니다. (요약 생성 비활성화됨)
+
+총 {len(subtopics)}개의 부주제 토론 완료
+- 총 토론 시간: {total_time:.1f}분 / 배정 시간: {allocated_time:.1f}분
+
+부주제별 시간:
+"""
+        for st in subtopics:
+            summary += f"- {st['title']}: {st['actual_minutes']:.1f}분 / {st['allocated_minutes']:.1f}분\n"
 
         # ===== 원래 요약 생성 코드 (비활성화됨) =====
-        # # Create comprehensive summary
-        # prompt = f"""당신은 토론 사회자입니다. 다음 토론을 요약해주세요.
+        # # Create comprehensive summary by subtopic
+        # prompt = f"""당신은 토론 사회자입니다. 다음 부주제별 토론을 요약해주세요.
 
 # 토론 주제: {topic}
-# 총 라운드 수: {len(debate_history)}
+# 총 부주제 수: {len(debate_history)}
 
-# 토론 내용:
-# {json.dumps(debate_history, ensure_ascii=False, indent=2)}
+# 부주제별 토론 내용:
+# {json.dumps([{
+#     "subtopic": h["subtopic"]["title"],
+#     "time": f"{h['subtopic']['actual_minutes']:.1f}/{h['subtopic']['allocated_minutes']:.1f} min",
+#     "responses": h["responses"][:4]  # Limit to first 4 responses
+# } for h in debate_history], ensure_ascii=False, indent=2)}
 
 # 다음 형식으로 요약해주세요:
-# 1. 주요 쟁점 요약
-# 2. 각 패널의 핵심 입장
-# 3. 토론에서 나온 주요 합의점과 차이점
-# 4. 결론 및 시사점
+# 1. 각 부주제별 주요 쟁점
+# 2. 패널들의 핵심 입장 차이
+# 3. 주요 합의점과 차이점
+# 4. 전체 토론 결론 및 시사점
 
 # 명확하고 구조화된 한국어로 작성하세요."""
 
