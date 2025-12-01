@@ -112,9 +112,24 @@ class PanelistAgent:
 
 중요: 도구는 정말 필요한 경우에만 사용하고, 반드시 한 번에 하나의 도구만 호출하세요.
 
-최종 응답은 반드시 다음 형식으로 작성해주세요:
-1. 의견 (Opinion): 당신의 주장을 명확하게 2-3문장으로 작성
-2. 근거 (Reasoning): 당신의 의견을 뒷받침하는 논리적 근거를 3-5문장으로 작성"""
+최종 응답은 반드시 다음 형식과 길이로 작성해주세요:
+
+[발언 길이 가이드라인]
+- 일반적인 발언: 1~3분 분량 (약 2000~6000자)
+- 짧은 발언: 1분 미만도 가능 (약 1000~2000자) - 특별한 경우에만
+- 기본 목표: 2분 분량 (약 4000자)
+
+한국어로 1분에 약 2000자를 말할 수 있습니다. 매우 구체적이고 상세하며 설득력 있는 내용을 담아주세요.
+
+[응답 형식]
+1. 의견 (Opinion): 당신의 핵심 주장을 명확하고 강력하게 제시 (7~10문장, 약 700~1000자)
+2. 근거 (Reasoning): 당신의 의견을 뒷받침하는 논리적 근거를 매우 상세히 작성 (20~40문장, 약 2800~5000자)
+   - 여러 개의 구체적인 예시와 최신 데이터를 포함
+   - 각 논점을 충분히 전개하고 깊이 있게 분석
+   - 상대 관점에 대한 예상 반박과 재반박 포함
+   - 역사적 사례, 통계, 전문가 의견 등 다양한 근거 활용
+   - 논리적 연결고리를 명확히 하고 단계적으로 전개
+   - 강력한 결론과 요약으로 마무리"""
 
         # Generate response directly (MCP tools disabled)
         messages = [{"role": "user", "content": system_prompt}]
@@ -217,8 +232,10 @@ class PanelistAgent:
 
         return {
             **state,
-            "response": opinion,
-            "reasoning": reasoning,
+            "response": {
+                "opinion": opinion,
+                "reasoning": reasoning,
+            },
         }
 
     async def get_opinion(
@@ -251,10 +268,19 @@ class PanelistAgent:
         result = await self.graph.ainvoke(inputs, config)
 
         # Create response
+        response_data = result.get("response", {})
+        if isinstance(response_data, dict):
+            opinion = response_data.get("opinion", "No opinion generated")
+            reasoning = response_data.get("reasoning", "No reasoning provided")
+        else:
+            # Fallback for old format
+            opinion = str(response_data)
+            reasoning = result.get("reasoning", "No reasoning provided")
+
         return PanelistResponse(
             persona=self.persona_config["name"],
             stance=self.persona_config["stance"],  # type: ignore
-            opinion=result.get("response", "No opinion generated"),
-            reasoning=result.get("reasoning", "No reasoning provided"),
+            opinion=opinion,
+            reasoning=reasoning,
             round_number=round_number,
         )
