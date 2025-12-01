@@ -841,10 +841,11 @@ Previous responses in this subtopic:
         }
 
         # Run graph with increased recursion limit
-        # Each round has 4 speakers + overhead, so 5 rounds needs ~30+ steps
+        # With subtopics: 6 subtopics × multiple rounds × 4 speakers + overhead
+        # Need much higher limit for subtopic-based debates
         config = {
             "configurable": {"thread_id": context_id},
-            "recursion_limit": 100  # Increased from default 25
+            "recursion_limit": 1000  # Increased for subtopic-based debates
         }
         result = await self.graph.ainvoke(inputs, config)
 
