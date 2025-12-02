@@ -10,8 +10,12 @@ from typing import Any, Optional
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from langchain_core.tools import tool
+from dotenv import load_dotenv
 
 from .utils import setup_logging
+
+# Load environment variables
+load_dotenv()
 
 logger = setup_logging(__name__)
 

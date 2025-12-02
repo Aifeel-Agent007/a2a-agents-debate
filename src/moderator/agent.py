@@ -4,7 +4,8 @@ import os
 import json
 from typing import Any, Literal
 import httpx
-from langchain_anthropic import ChatAnthropic
+# from langchain_anthropic import ChatAnthropic  # Commented out - using OpenAI instead
+from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 from a2a.client import A2AClient
@@ -29,13 +30,24 @@ class ModeratorAgent:
         self.panelist_urls = panelist_urls
 
         # Initialize LLM
-        api_key = os.getenv("ANTHROPIC_API_KEY")
-        if not api_key:
-            raise ValueError("ANTHROPIC_API_KEY environment variable not set")
+        # api_key = os.getenv("ANTHROPIC_API_KEY")  # Commented out - using OpenAI instead
+        # if not api_key:
+        #     raise ValueError("ANTHROPIC_API_KEY environment variable not set")
 
-        self.llm = ChatAnthropic(
-            model="claude-sonnet-4-5-20250929",
-            anthropic_api_key=api_key,
+        # self.llm = ChatAnthropic(  # Commented out - using OpenAI instead
+        #     model="claude-sonnet-4-5-20250929",
+        #     anthropic_api_key=api_key,
+        #     temperature=0.5,
+        # )
+
+        # Using OpenAI GPT-4 mini
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY environment variable not set")
+
+        self.llm = ChatOpenAI(
+            model="gpt-4o-mini",
+            openai_api_key=api_key,
             temperature=0.5,
         )
 
@@ -76,10 +88,10 @@ class ModeratorAgent:
         research_data = ""
 
         try:
-            # Call search_web tool
-            search_tool = next((t for t in self.tools if t.name == "search_web"), None)
+            # Call search_web_tool
+            search_tool = next((t for t in self.tools if t.name == "search_web_tool"), None)
             if search_tool:
-                logger.info("Using search_web tool...")
+                logger.info("Using search_web_tool...")
                 search_results = await search_tool.ainvoke({
                     "query": topic,
                     "max_results": 5,
@@ -87,11 +99,11 @@ class ModeratorAgent:
                 })
                 research_data += f"Search Results:\n{search_results}\n\n"
 
-            # Call get_context tool
-            context_tool = next((t for t in self.tools if t.name == "get_context"), None)
+            # Call get_context_tool
+            context_tool = next((t for t in self.tools if t.name == "get_context_tool"), None)
             if context_tool:
-                logger.info("Using get_context tool...")
-                context_results = await context_tool.ainvoke({"topic": topic})
+                logger.info("Using get_context_tool...")
+                context_results = await context_tool.ainvoke({"query": topic})
                 research_data += f"Context:\n{context_results}\n"
 
             logger.info(f"Research completed: {len(research_data)} characters")

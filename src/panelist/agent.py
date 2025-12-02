@@ -2,7 +2,8 @@
 
 import os
 from typing import Any
-from langchain_anthropic import ChatAnthropic
+# from langchain_anthropic import ChatAnthropic  # Commented out - using OpenAI instead
+from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.prebuilt import create_react_agent
@@ -39,13 +40,24 @@ class PanelistAgent:
         self.persona_config = get_persona(persona_type)
 
         # Initialize LLM
-        api_key = os.getenv("ANTHROPIC_API_KEY")
-        if not api_key:
-            raise ValueError("ANTHROPIC_API_KEY environment variable not set")
+        # api_key = os.getenv("ANTHROPIC_API_KEY")  # Commented out - using OpenAI instead
+        # if not api_key:
+        #     raise ValueError("ANTHROPIC_API_KEY environment variable not set")
 
-        self.llm = ChatAnthropic(
-            model="claude-sonnet-4-5-20250929",
-            anthropic_api_key=api_key,
+        # self.llm = ChatAnthropic(  # Commented out - using OpenAI instead
+        #     model="claude-sonnet-4-5-20250929",
+        #     anthropic_api_key=api_key,
+        #     temperature=0.7,
+        # )
+
+        # Using OpenAI GPT-4 mini
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY environment variable not set")
+
+        self.llm = ChatOpenAI(
+            model="gpt-4o-mini",
+            openai_api_key=api_key,
             temperature=0.7,
         )
 
