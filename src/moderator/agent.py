@@ -345,6 +345,7 @@ JSON 형식으로만 출력하세요 (다른 텍스트 없이):
         subtopic = subtopics[current_idx]
 
         # Calculate actual time used (characters / 2000)
+        # 2000 chars = 1 minute of speaking time
         total_chars = sum(
             len(r.get("opinion", "")) + len(r.get("reasoning", ""))
             for r in subtopic["responses"]
