@@ -45,4 +45,5 @@ class DebateState(TypedDict):
     debate_history: list[dict]
 
     # Control
+    should_continue_debate: bool
     final_summary: str | None

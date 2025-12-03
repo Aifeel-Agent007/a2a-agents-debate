@@ -436,28 +436,140 @@ class ModeratorAgent:
     def _check_debate_complete(self, state: dict[str, Any]) -> dict[str, Any]:
         """Check if debate is complete and prepare for next round or finalize.
 
+        Uses LLM to determine if the debate should continue based on:
+        1. Whether new perspectives are being presented
+        2. If the discussion is becoming repetitive
+        3. If key points have been sufficiently covered
+
         Args:
             state: Current state
 
         Returns:
-            Updated state
+            Updated state with should_continue flag
         """
         round_number = state.get("round_number", 1)
         max_rounds = state.get("max_rounds", 5)
+        topic = state.get("topic", "")
+        panel_responses = state.get("panel_responses", [])
 
         logger.info(f"Completed round {round_number}/{max_rounds}")
 
-        # Increment round number and reset speakers
+        # If we've reached max rounds, don't continue
+        if round_number >= max_rounds:
+            logger.info(f"Reached max rounds ({max_rounds}), finalizing debate")
+            return {
+                **state,
+                "should_continue_debate": False
+            }
+
+        # If we're at round 2 or later, ask LLM if we should continue
+        if round_number >= 2:
+            # Get responses from the last round
+            last_round_responses = [r for r in panel_responses if r.get("round_number") == round_number]
+
+            # Simplified responses for LLM analysis
+            simplified_responses = [
+                {
+                    "persona": r.get("persona", "Unknown"),
+                    "opinion": r.get("opinion", "")[:300]  # First 300 chars
+                }
+                for r in last_round_responses
+            ]
+
+            prompt = f"""당신은 토론 사회자입니다. 현재 토론을 계속 진행해야 할지 판단해주세요.
+
+토론 주제: {topic}
+현재 라운드: {round_number}/{max_rounds}
+총 발언 수: {len(panel_responses)}
+
+최근 라운드(Round {round_number}) 발언 내용:
+{json.dumps(simplified_responses, ensure_ascii=False, indent=2)}
+
+판단 기준:
+1. 새로운 관점이나 논점이 계속 제시되고 있는가?
+2. 토론이 심화되고 발전하고 있는가?
+3. 패널들이 반복적인 주장만 하고 있지는 않은가?
+4. 주제에 대한 핵심 쟁점들이 충분히 다루어졌는가?
+
+다음 형식으로 답변하세요:
+
+결정: CONTINUE 또는 STOP
+이유: (1-2문장으로 판단 근거를 설명)
+
+예시:
+결정: CONTINUE
+이유: 각 패널이 새로운 경제적 관점을 제시하고 있으며, 토론이 더 깊이 있게 발전하고 있습니다.
+
+또는
+
+결정: STOP
+이유: 패널들이 이미 제시한 주장을 반복하고 있으며, 핵심 쟁점에 대한 논의가 충분히 이루어졌습니다."""
+
+            try:
+                response = self.llm.invoke(prompt)
+                content = response.content.strip()
+
+                # Parse decision and reason
+                decision_line = ""
+                reason_line = ""
+                for line in content.split('\n'):
+                    line = line.strip()
+                    if line.startswith("결정:") or line.startswith("Decision:"):
+                        decision_line = line.split(":", 1)[1].strip().upper()
+                    elif line.startswith("이유:") or line.startswith("Reason:"):
+                        reason_line = line.split(":", 1)[1].strip()
+
+                # If parsing failed, try to extract from full content
+                if not decision_line:
+                    decision_line = content.upper()
+
+                should_continue = "CONTINUE" in decision_line
+
+                # Log decision with reason
+                logger.info(f"\n{'='*80}")
+                logger.info(f"사회자 토론 계속 여부 판단 (Round {round_number})")
+                logger.info(f"{'='*80}")
+                logger.info(f"결정: {'CONTINUE (계속)' if should_continue else 'STOP (종료)'}")
+                if reason_line:
+                    logger.info(f"이유: {reason_line}")
+                logger.info(f"{'='*80}\n")
+
+                # Also print to console for real-time monitoring
+                print(f"\n{'='*80}")
+                print(f"🎯 사회자 판단 (Round {round_number}/{max_rounds})")
+                print(f"{'='*80}")
+                print(f"결정: {'✅ CONTINUE (토론 계속)' if should_continue else '🛑 STOP (토론 종료)'}")
+                if reason_line:
+                    print(f"이유: {reason_line}")
+                print(f"{'='*80}\n")
+
+                if not should_continue:
+                    logger.info(f"LLM decided to stop debate at round {round_number}")
+                    return {
+                        **state,
+                        "should_continue_debate": False
+                    }
+
+            except Exception as e:
+                logger.error(f"Error in LLM debate continuation decision: {e}")
+                # On error, default to continuing
+                logger.info("Error occurred, defaulting to continue")
+
+        # Continue to next round
         new_round_number = round_number + 1
+        logger.info(f"Continuing to round {new_round_number}")
 
         return {
             **state,
             "round_number": new_round_number,
             "speakers_this_round": [],  # Reset for next round
+            "should_continue_debate": True
         }
 
     def _has_more_rounds(self, state: dict[str, Any]) -> Literal["continue_debate", "finalize"]:
         """Determine if there are more rounds to conduct.
+
+        Checks the should_continue_debate flag set by _check_debate_complete.
 
         Args:
             state: Current state
@@ -465,8 +577,13 @@ class ModeratorAgent:
         Returns:
             "continue_debate" or "finalize"
         """
+        should_continue = state.get("should_continue_debate", True)
         round_number = state.get("round_number", 1)
         max_rounds = state.get("max_rounds", 5)
+
+        if not should_continue:
+            logger.info(f"Debate stopped by moderator decision after round {round_number - 1}")
+            return "finalize"
 
         if round_number <= max_rounds:
             logger.info(f"Starting round {round_number}/{max_rounds}")
