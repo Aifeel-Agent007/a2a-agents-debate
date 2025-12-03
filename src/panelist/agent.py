@@ -109,20 +109,43 @@ class PanelistAgent:
         if previous_context and round_number > 1:
             context_info = f"\n\n이전 라운드 정보:\n{previous_context}"
 
-        system_prompt = f"""{self.persona_config['system_prompt']}
+        # First round: mandatory background research
+        tool_instruction = ""
+        if round_number == 1:
+            tool_instruction = f"""
+[첫 라운드 필수 작업]
+토론을 시작하기 전에 반드시 다음 작업을 수행하세요:
 
-토론 주제: {topic}
-현재 라운드: {round_number}{context_info}
+1. get_context_tool을 사용하여 "{topic}"에 대한 배경 정보를 수집하세요
+   - 이 단계는 필수이며, 반드시 실행해야 합니다
+   - 수집한 정보를 바탕으로 당신의 관점에서 의견을 구성하세요
 
-위 토론 주제에 대해 당신의 관점에서 의견을 제시해주세요.
+2. 배경 정보 수집 후, 당신의 페르소나({self.persona_config['name']}, {self.persona_config['stance']})에 맞게 의견을 제시하세요
 
+사용 가능한 도구:
+- get_context_tool: 종합적인 배경 정보 (첫 라운드에서 필수 사용)
+- search_web_tool: 추가 웹 검색이 필요한 경우
+- get_quick_answer_tool: 빠른 답변 얻기
+- verify_fact_tool: 팩트 검증
+
+중요: 한 번에 하나의 도구만 호출하세요."""
+        else:
+            tool_instruction = """
 필요하다면 다음 도구 중 하나를 사용할 수 있습니다 (한 번에 하나만):
 - search_web_tool: 웹에서 정보 검색
 - get_quick_answer_tool: 빠른 답변 얻기
 - get_context_tool: 종합적인 배경 정보
 - verify_fact_tool: 팩트 검증
 
-중요: 도구는 정말 필요한 경우에만 사용하고, 반드시 한 번에 하나의 도구만 호출하세요.
+중요: 도구는 정말 필요한 경우에만 사용하고, 반드시 한 번에 하나의 도구만 호출하세요."""
+
+        system_prompt = f"""{self.persona_config['system_prompt']}
+
+토론 주제: {topic}
+현재 라운드: {round_number}{context_info}
+
+위 토론 주제에 대해 당신의 관점에서 의견을 제시해주세요.
+{tool_instruction}
 
 최종 응답은 반드시 다음 형식과 길이로 작성해주세요:
 
