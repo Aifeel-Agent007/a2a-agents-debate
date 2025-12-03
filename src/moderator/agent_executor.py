@@ -61,9 +61,10 @@ class ModeratorExecutor(AgentExecutor):
 
             # Extract results
             debate_history = result.get("debate_history", [])
-            subtopics = result.get("subtopics", [])
+            panel_responses = result.get("panel_responses", [])
             research_data = result.get("research_data", "")
             final_summary = result.get("final_summary", "요약을 생성할 수 없습니다.")
+            max_rounds = result.get("max_rounds", 5)
 
             # Create research data artifact (if exists)
             if research_data:
@@ -77,34 +78,18 @@ class ModeratorExecutor(AgentExecutor):
                     name="background_research"
                 )
 
-            # Create subtopics overview artifact
-            if subtopics:
-                subtopics_text = "# Debate Subtopics\n\n"
-                for st in subtopics:
-                    subtopics_text += f"## {st['index']+1}. {st['title']}\n"
-                    subtopics_text += f"**Description**: {st['description']}\n"
-                    subtopics_text += f"**Time**: {st['actual_minutes']:.1f} / {st['allocated_minutes']:.1f} minutes\n"
-                    subtopics_text += f"**Importance Score**: {st['importance_score']}/10\n\n"
-
-                await updater.add_artifact(
-                    parts=[
-                        {
-                            "kind": "text",
-                            "text": subtopics_text,
-                        }
-                    ],
-                    name="subtopics_overview"
-                )
-
-            # Create debate history artifact (grouped by subtopics)
+            # Create debate history artifact (by rounds)
             history_text = "# Debate History\n\n"
-            for entry in debate_history:
-                subtopic_info = entry.get("subtopic", {})
-                history_text += f"## Subtopic: {subtopic_info.get('title', 'Unknown')}\n"
-                history_text += f"Time: {subtopic_info.get('actual_minutes', 0):.1f}/{subtopic_info.get('allocated_minutes', 0):.1f} min\n\n"
 
-                responses = entry.get("responses", [])
-                for resp in responses:
+            # Group responses by round
+            for round_num in range(1, max_rounds + 1):
+                round_responses = [r for r in panel_responses if r.get("round_number") == round_num]
+                if not round_responses:
+                    break
+
+                history_text += f"## Round {round_num}\n\n"
+
+                for resp in round_responses:
                     persona = resp.get("persona", "Unknown")
                     stance = resp.get("stance", "")
                     opinion = resp.get("opinion", "")
@@ -133,9 +118,14 @@ class ModeratorExecutor(AgentExecutor):
                 name="debate_summary"
             )
 
-            # Create detailed JSON artifact
-            total_time = sum(st["actual_minutes"] for st in subtopics) if subtopics else 0
+            # Calculate total time
+            total_chars = sum(
+                len(r.get("opinion", "")) + len(r.get("reasoning", ""))
+                for r in panel_responses
+            )
+            total_time = total_chars / 2000.0
 
+            # Create detailed JSON artifact
             await updater.add_artifact(
                 parts=[
                     {
@@ -143,10 +133,10 @@ class ModeratorExecutor(AgentExecutor):
                         "text": json.dumps(
                             {
                                 "topic": topic,
-                                "total_subtopics": len(subtopics),
+                                "total_rounds": max_rounds,
+                                "total_responses": len(panel_responses),
                                 "total_time_minutes": total_time,
-                                "subtopics": subtopics,
-                                "debate_history": debate_history,
+                                "panel_responses": panel_responses,
                                 "final_summary": final_summary,
                             },
                             ensure_ascii=False,

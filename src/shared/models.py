@@ -24,7 +24,7 @@ class DebateRound(BaseModel):
 
 
 class DebateState(TypedDict):
-    """State for the moderator's LangGraph."""
+    """State for the moderator's LangGraph - Simple single-topic version."""
 
     # Main topic
     topic: str
@@ -32,12 +32,11 @@ class DebateState(TypedDict):
     # Research phase
     research_data: str
 
-    # Subtopic management
-    subtopics: list[dict]
-    current_subtopic_index: int
-    total_allocated_minutes: int
+    # Round management
+    round_number: int
+    max_rounds: int
 
-    # Current round (within subtopic)
+    # Current round speakers
     speakers_this_round: list[str]
     next_speaker: str | None
     panel_responses: list[dict]
@@ -46,5 +45,4 @@ class DebateState(TypedDict):
     debate_history: list[dict]
 
     # Control
-    should_continue: bool
     final_summary: str | None
