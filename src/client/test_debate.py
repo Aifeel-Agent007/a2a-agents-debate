@@ -21,7 +21,7 @@ async def main() -> None:
     logger.info(f"Connecting to moderator at {moderator_url}")
 
     try:
-        async with httpx.AsyncClient(timeout=300.0) as client:
+        async with httpx.AsyncClient(timeout=600.0) as client:  # Increased to 10 minutes
             # Get agent card
             logger.info("Fetching moderator agent card...")
             card_response = await client.get(f"{moderator_url}/.well-known/agent-card.json")
@@ -29,8 +29,16 @@ async def main() -> None:
             logger.info(f"Connected to: {agent_card['name']}")
             logger.info(f"Description: {agent_card['description']}")
 
-            # Debate topic
-            topic = "인공지능이 인간의 일자리를 대체하는 것에 대해 어떻게 생각하는가?"
+            # Get debate topic from user input
+            print(f"\n{'='*80}")
+            print("토론 시스템에 오신 것을 환영합니다!")
+            print(f"{'='*80}\n")
+
+            topic = input("토론 주제를 입력하세요: ").strip()
+
+            if not topic:
+                logger.error("주제가 입력되지 않았습니다. 종료합니다.")
+                return
 
             logger.info(f"\n{'='*80}")
             logger.info(f"토론 주제: {topic}")
